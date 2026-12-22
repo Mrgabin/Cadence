@@ -2444,7 +2444,16 @@ export default function App() {
             onGroupSelected={handleGroupSelected}
             onUngroupSelected={handleUngroupSelected}
             onAddMarker={handleAddMarker}
-            onRemoveMarker={(id) => setMarkers((prev) => prev.filter((m) => m.id !== id))}
+            onRemoveMarker={(id) => {
+              const target = markers.find((m) => m.id === id);
+              setMarkers((prev) => prev.filter((m) => m.id !== id));
+              if (target) showToast(`Marqueur « ${target.label} » supprimé`);
+            }}
+            onClearMarkers={() => {
+              const count = markers.length;
+              setMarkers([]);
+              if (count > 0) showToast(`${count} marqueur${count > 1 ? 's' : ''} supprimé${count > 1 ? 's' : ''}`);
+            }}
             onMoveClipsDelta={handleMoveClipsDelta}
             onTrimClip={handleTrimClip}
             onOpenClipContextMenu={openClipContextMenu}

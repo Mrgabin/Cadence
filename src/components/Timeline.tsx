@@ -21,6 +21,7 @@ import {
   Volume2,
   VolumeX,
   Wand2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -80,6 +81,7 @@ interface TimelineProps {
   onUngroupSelected: () => void;
   onAddMarker: () => void;
   onRemoveMarker: (markerId: string) => void;
+  onClearMarkers: () => void;
   onMoveClipsDelta: (clipIds: string[], deltaSec: number) => void;
   onTrimClip: (clipId: string, edge: 'left' | 'right', deltaSec: number) => void;
   onDropAssetAt: (assetId: string, time: number, trackOverride?: MediaTrackId) => void;
@@ -298,6 +300,7 @@ export function Timeline({
   onUngroupSelected,
   onAddMarker,
   onRemoveMarker,
+  onClearMarkers,
   onMoveClipsDelta,
   onTrimClip,
   onDropAssetAt,
@@ -1111,9 +1114,20 @@ export function Timeline({
             title="Ajouter un marqueur / chapitre (M)"
             className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[#cfd5e0] hover:bg-[#1e2430] cursor-pointer whitespace-nowrap"
           >
-            <Bookmark className="w-3 h-3 text-[#e5a030]" />
+            <Bookmark className="w-3 h-3 text-[#54c4b6]" />
             Marqueur
           </button>
+          {markers.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearMarkers}
+              title="Supprimer tous les marqueurs"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10.5px] font-mono text-[#7de0d2] hover:text-[#f08b8b] hover:bg-[#2a1a1d] cursor-pointer whitespace-nowrap"
+            >
+              {markers.length}
+              <X className="w-3 h-3" />
+            </button>
+          )}
 
           <div className="w-px h-4 bg-[#252b37] mx-0.5" />
 
@@ -1316,18 +1330,24 @@ export function Timeline({
                   type="button"
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    onSeek(m.time);
+                    // Only left-click seeks; moving the playhead on right-click steals contextmenu
+                    if (e.button === 0) onSeek(m.time);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onRemoveMarker(m.id);
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     onRemoveMarker(m.id);
                   }}
-                  title={`${m.label} (${formatShortTime(m.time)}) · Clic droit pour supprimer`}
+                  title={`${m.label} (${formatShortTime(m.time)}) · Clic droit ou double-clic pour supprimer`}
                   style={{ left: m.time * zoom }}
-                  className="absolute top-0.5 w-3 h-5 -ml-1.5 flex items-start justify-center cursor-pointer z-20"
+                  className="group absolute bottom-0 w-5 h-4 -ml-2.5 flex items-end justify-center pb-0.5 cursor-pointer z-20"
                 >
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#e5a030] border border-[#111317] rotate-45 block" />
+                  <span className="w-2.5 h-2.5 rounded-[2px] bg-[#54c4b6] group-hover:bg-[#f08b8b] border border-[#111317] rotate-45 block shadow transition-colors" />
                 </button>
               ))}
             </div>
@@ -1479,12 +1499,22 @@ export function Timeline({
           >
             <div
               onPointerDown={handlePlayheadPointerDown}
+              onContextMenu={(e) => {
+                const overlapping = markers.find(
+                  (m) => Math.abs((m.time - playhead) * zoom) <= 14
+                );
+                if (overlapping) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRemoveMarker(overlapping.id);
+                }
+              }}
               title="Glisser la tête de lecture pour déplacer la prévisualisation (sans zoomer)"
-              className="sticky top-0 -ml-2.5 w-5 h-7 flex items-start justify-center cursor-ew-resize pointer-events-auto group"
+              className="sticky top-0 -ml-2.5 w-5 h-4 flex items-start justify-center cursor-ew-resize pointer-events-auto group"
             >
-              <div className="mt-0.5 w-3 h-3.5 rounded-t-[2px] rounded-b-[1px] bg-[#e5a030] group-hover:bg-[#f2be63] shadow-md relative flex items-center justify-center">
-                <div className="w-px h-2 bg-[#111317]/60" />
-                <div className="absolute -bottom-[4px] left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-r-[6px] border-t-[5px] border-l-transparent border-r-transparent border-t-[#e5a030] group-hover:border-t-[#f2be63]" />
+              <div className="mt-0.5 w-3 h-3 rounded-t-[2px] rounded-b-[1px] bg-[#e5a030] group-hover:bg-[#f2be63] shadow-md relative flex items-center justify-center">
+                <div className="w-px h-1.5 bg-[#111317]/60" />
+                <div className="absolute -bottom-[4px] left-1/2 -translate-x-1/2 w-0 h-0 border-l-[5px] border-r-[5px] border-t-[4px] border-l-transparent border-r-transparent border-t-[#e5a030] group-hover:border-t-[#f2be63]" />
               </div>
             </div>
           </div>
