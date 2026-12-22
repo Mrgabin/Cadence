@@ -323,10 +323,12 @@ export function SilenceAnalyzerView({
     const db = Math.round(-4 - ratio * 58);
     onParamsChange({ ...params, thresholdDb: Math.max(-58, Math.min(-6, db)) });
   };
+  const updateThresholdRef = useRef(updateThresholdFromPointer);
+  updateThresholdRef.current = updateThresholdFromPointer;
 
   useEffect(() => {
     if (!draggingThreshold) return;
-    const onMove = (e: PointerEvent) => updateThresholdFromPointer(e.clientY);
+    const onMove = (e: PointerEvent) => updateThresholdRef.current(e.clientY);
     const onUp = () => setDraggingThreshold(false);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -334,7 +336,7 @@ export function SilenceAnalyzerView({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  });
+  }, [draggingThreshold]);
 
   const savedPercent =
     analysis && analysis.duration > 0

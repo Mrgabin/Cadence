@@ -45,7 +45,13 @@ import {
   computeSpectralFeatures,
   detectSilencesFromFeatures,
   extractMonoSamples,
+  extractWaveformPeaks,
 } from './engine/audioDsp';
+import {
+  enhanceAudioBufferDsp,
+  measureLufs,
+  type EnhancerStrength,
+} from './engine/audioEnhancer';
 import { computeColorStats } from './engine/colorEngine';
 import { computeAudioSyncOffset } from './engine/audioSync';
 import { importLocalMediaFile } from './engine/mediaImport';
@@ -182,6 +188,9 @@ export default function App() {
   const videoElementsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const imageElementsRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const originalAudioBuffersRef = useRef<Map<string, { buffer: AudioBuffer; peaks: number[] }>>(
+    new Map()
+  );
   const playheadRef = useRef<number>(0);
   const playStartWallRef = useRef<number>(0);
   const playStartTimeRef = useRef<number>(0);
@@ -417,7 +426,7 @@ export default function App() {
     if (!isPlaying) {
       audioEngineRef.current?.stop();
       syncVideoElements(playhead, false);
-      setMeter({ rms: 0, db: -60 });
+      setMeter((prev) => (prev.rms === 0 && prev.db === -60 ? prev : { rms: 0, db: -60 }));
       return;
     }
 
@@ -667,6 +676,8 @@ export default function App() {
       audioElementsRef.current.delete(assetId);
     }
     imageElementsRef.current.delete(assetId);
+    originalAudioBuffersRef.current.delete(assetId);
+    audioEngineRef.current?.clearReversedCache(assetId);
     const target = assets.find((a) => a.id === assetId);
     if (target?.url) URL.revokeObjectURL(target.url);
     setAssets((prev) => prev.filter((a) => a.id !== assetId));
@@ -1027,17 +1038,106 @@ export default function App() {
   const handleNormalizeAudio = () => {
     if (!selectedClip) return;
     const asset = assetMap.get(selectedClip.assetId);
-    if (!asset?.audioBuffer) return;
-    const samples = extractMonoSamples(asset.audioBuffer);
-    const sr = asset.audioBuffer.sampleRate;
-    const i0 = Math.max(0, Math.floor(selectedClip.sourceStart * sr));
-    const i1 = Math.min(samples.length, Math.ceil(selectedClip.sourceEnd * sr));
-    let sumSq = 0;
-    for (let i = i0; i < i1; i++) sumSq += samples[i] * samples[i];
-    const rms = Math.sqrt(sumSq / Math.max(1, i1 - i0));
-    const gain = rms > 0.005 ? Math.max(0.25, Math.min(2.0, 0.2 / rms)) : 1;
+    if (!asset?.audioBuffer) {
+      showToast(
+        asset?.streamingAudio
+          ? 'Normalisation LUFS non disponible sur un média long en streaming (> 25 min / 250 Mo).'
+          : 'Aucune piste audio décodée à normaliser.'
+      );
+      return;
+    }
+    const targetLufs = -16;
+    const measuredLufs = measureLufs(
+      asset.audioBuffer,
+      selectedClip.sourceStart,
+      selectedClip.sourceEnd
+    );
+    if (measuredLufs <= -62) {
+      showToast('Segment trop silencieux pour être normalisé.');
+      return;
+    }
+    const gainDb = Math.max(-14, Math.min(6, targetLufs - measuredLufs));
+    const gain = Math.max(0.15, Math.min(2.0, Math.pow(10, gainDb / 20)));
     handleUpdateAudio({ volume: Number(gain.toFixed(2)) });
-    showToast(`Volume normalisé à ${Math.round(gain * 100)}%`);
+    showToast(
+      `Normalisé à ${targetLufs} LUFS (mesuré ${measuredLufs.toFixed(1)} LUFS · ${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(1)} dB)`
+    );
+  };
+
+  const handleEnhanceAudio = async (options: {
+    strength: EnhancerStrength;
+    reduceStereoMusic: boolean;
+    removeHum: boolean;
+    onProgress?: (pct: number, label: string) => void;
+  }) => {
+    if (!selectedClip) return;
+    const asset = assetMap.get(selectedClip.assetId);
+    if (!asset?.audioBuffer) {
+      showToast(
+        asset?.streamingAudio
+          ? 'Le nettoyage DSP (Wiener + Mid-Side) nécessite un média décodé en RAM (≤ 25 min et ≤ 250 Mo).'
+          : 'Aucune piste audio décodée sur ce plan.'
+      );
+      return;
+    }
+
+    // Preserve untouched original audio non-destructively so repeated runs stay lossless
+    let orig = originalAudioBuffersRef.current.get(asset.id);
+    if (!orig) {
+      orig = { buffer: asset.audioBuffer, peaks: asset.peaks };
+      originalAudioBuffersRef.current.set(asset.id, orig);
+    }
+
+    const res = await enhanceAudioBufferDsp(orig.buffer, {
+      strength: options.strength,
+      reduceStereoMusic: options.reduceStereoMusic,
+      removeHum: options.removeHum,
+      targetLufs: -16,
+      onProgress: options.onProgress,
+    });
+
+    const newPeaks = extractWaveformPeaks(res.buffer, orig.peaks.length || 600);
+    audioEngineRef.current?.clearReversedCache(asset.id);
+
+    setAssets((prev) =>
+      prev.map((a) =>
+        a.id === asset.id
+          ? { ...a, audioBuffer: res.buffer, peaks: newPeaks, audioEnhanced: true }
+          : a
+      )
+    );
+    // Reset manual gain/highpass on clips using this asset since cleanup + LUFS normalization are baked in
+    setClips((prev) =>
+      prev.map((c) =>
+        c.assetId === asset.id
+          ? { ...c, audio: { ...c.audio, volume: 1, highpass: false } }
+          : c
+      )
+    );
+
+    const msNote = res.stereoReduced ? ' · Mid-Side actif' : '';
+    showToast(
+      `Voix & actions nettoyées (DSP) : ${res.inputLufs.toFixed(1)} → ${res.outputLufs.toFixed(1)} LUFS${msNote}`
+    );
+  };
+
+  const handleRestoreOriginalAudio = () => {
+    if (!selectedClip) return;
+    const asset = assetMap.get(selectedClip.assetId);
+    if (!asset) return;
+    const orig = originalAudioBuffersRef.current.get(asset.id);
+    if (!orig) return;
+
+    audioEngineRef.current?.clearReversedCache(asset.id);
+    setAssets((prev) =>
+      prev.map((a) =>
+        a.id === asset.id
+          ? { ...a, audioBuffer: orig.buffer, peaks: orig.peaks, audioEnhanced: false }
+          : a
+      )
+    );
+    originalAudioBuffersRef.current.delete(asset.id);
+    showToast('Audio original restauré');
   };
 
   const handleAutoSyncSelected = () => {
@@ -1831,6 +1931,14 @@ export default function App() {
               }}
               onUpdateAudio={handleUpdateAudio}
               onNormalizeAudio={handleNormalizeAudio}
+              onEnhanceAudio={handleEnhanceAudio}
+              onRestoreOriginalAudio={handleRestoreOriginalAudio}
+              selectedAssetEnhanced={Boolean(
+                selectedClip && assetMap.get(selectedClip.assetId)?.audioEnhanced
+              )}
+              selectedAssetStreaming={Boolean(
+                selectedClip && assetMap.get(selectedClip.assetId)?.streamingAudio
+              )}
               onAutoSyncSelected={handleAutoSyncSelected}
               onToggleReverse={() => {
                 if (!selectedClip) return;

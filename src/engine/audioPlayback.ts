@@ -58,6 +58,14 @@ export class TimelineAudioEngine {
     this.activeSources = [];
   }
 
+  public clearReversedCache(assetId?: string): void {
+    if (assetId) {
+      this.reversedCache.delete(assetId);
+    } else {
+      this.reversedCache.clear();
+    }
+  }
+
   private getBufferForClip(clip: TimelineClip, asset: MediaAsset, ctx: AudioContext): AudioBuffer | undefined {
     if (!asset.audioBuffer) return undefined;
     if (!clip.reversed) return asset.audioBuffer;

@@ -105,10 +105,12 @@ function ColorWheel({
       y: Math.round(ny * factor * 100) / 100,
     });
   };
+  const updateFromPointerRef = useRef(updateFromPointer);
+  updateFromPointerRef.current = updateFromPointer;
 
   useEffect(() => {
     if (!dragging) return;
-    const onMove = (e: PointerEvent) => updateFromPointer(e.clientX, e.clientY);
+    const onMove = (e: PointerEvent) => updateFromPointerRef.current(e.clientX, e.clientY);
     const onUp = () => setDragging(false);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -116,7 +118,7 @@ function ColorWheel({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  });
+  }, [dragging]);
 
   return (
     <div className="flex flex-col items-center gap-2">

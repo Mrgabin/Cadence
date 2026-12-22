@@ -35,6 +35,7 @@ import type {
   VideoEffects,
 } from '../types/editor';
 import { CAPTION_STYLE_LABELS, LUT_LABELS, TRANSITION_LABELS } from '../types/editor';
+import type { EnhancerStrength } from '../engine/audioEnhancer';
 import { formatBytes, formatShortTime, formatSrtTime, gainToDb } from '../utils/time';
 
 interface MediaBinProps {
@@ -60,6 +61,15 @@ interface MediaBinProps {
   onApplyTransition: (transition: ClipTransition) => void;
   onUpdateAudio: (partial: Partial<AudioSettings>) => void;
   onNormalizeAudio: () => void;
+  onEnhanceAudio: (options: {
+    strength: EnhancerStrength;
+    reduceStereoMusic: boolean;
+    removeHum: boolean;
+    onProgress?: (pct: number, label: string) => void;
+  }) => Promise<void>;
+  onRestoreOriginalAudio: () => void;
+  selectedAssetEnhanced: boolean;
+  selectedAssetStreaming: boolean;
   onAutoSyncSelected: () => void;
   onToggleReverse: () => void;
   onDetachAudio: () => void;
@@ -166,6 +176,10 @@ export function MediaBin({
   onApplyTransition,
   onUpdateAudio,
   onNormalizeAudio,
+  onEnhanceAudio,
+  onRestoreOriginalAudio,
+  selectedAssetEnhanced,
+  selectedAssetStreaming,
   onAutoSyncSelected,
   onToggleReverse,
   onDetachAudio,
@@ -212,10 +226,39 @@ export function MediaBin({
   const [dictating, setDictating] = useState(false);
   const [transcriptDraft, setTranscriptDraft] = useState('');
   const [transcriptTargetId, setTranscriptTargetId] = useState<string>('');
+  // Pure-DSP Voice & Action Enhancer state
+  const [enhanceStrength, setEnhanceStrength] = useState<EnhancerStrength>('balanced');
+  const [enhanceMidSide, setEnhanceMidSide] = useState<boolean>(true);
+  const [enhanceRemoveHum, setEnhanceRemoveHum] = useState<boolean>(true);
+  const [enhancing, setEnhancing] = useState<boolean>(false);
+  const [enhancePct, setEnhancePct] = useState<number>(0);
+  const [enhanceLabel, setEnhanceLabel] = useState<string>('');
   const playheadTimeRef = useRef<number>(playheadTime);
   const dictateCueStartRef = useRef<number>(0);
   const dictateCueIndexRef = useRef<number>(1);
   playheadTimeRef.current = playheadTime;
+
+  const runEnhanceAudio = async () => {
+    if (enhancing || !selectedClip) return;
+    setEnhancing(true);
+    setEnhancePct(4);
+    setEnhanceLabel('Préparation DSP…');
+    try {
+      await onEnhanceAudio({
+        strength: enhanceStrength,
+        reduceStereoMusic: enhanceMidSide,
+        removeHum: enhanceRemoveHum,
+        onProgress: (pct, label) => {
+          setEnhancePct(pct);
+          setEnhanceLabel(label);
+        },
+      });
+    } finally {
+      setEnhancing(false);
+      setEnhancePct(0);
+      setEnhanceLabel('');
+    }
+  };
 
   const audioCapableAssets = assets.filter(
     (a) => a.kind !== 'image' && (Boolean(a.audioBuffer) || Boolean(a.streamingAudio))
@@ -942,13 +985,112 @@ export function MediaBin({
                   </div>
                 </div>
 
-                <div className="pt-2 space-y-1.5 border-t border-[#232833]">
+                <div className="pt-2 space-y-2 border-t border-[#232833]">
+                  <div className="space-y-1.5 rounded-md bg-[#12161e] border border-[#262d3b] p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[#e4e7ee]">
+                        Nettoyage voix &amp; actions (DSP)
+                      </span>
+                      <span className="text-[10px] font-mono text-[#54c4b6]">
+                        Sans IA
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-[#7e889b] leading-snug">
+                      Filtre de Wiener, atténuation musique stéréo (Mid-Side), coupe-ronflette et normalisation -16 LUFS. Les transitoires d’action sont préservés.
+                    </p>
+                    <div className="grid grid-cols-3 gap-1 pt-0.5">
+                      {(
+                        [
+                          { id: 'soft', label: 'Doux' },
+                          { id: 'balanced', label: 'Équilibré' },
+                          { id: 'strong', label: 'Fort' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={enhancing}
+                          onClick={() => setEnhanceStrength(opt.id)}
+                          className={`py-1 rounded text-[10.5px] border cursor-pointer transition-colors disabled:opacity-50 ${
+                            enhanceStrength === opt.id
+                              ? 'bg-[#2f8b7d]/20 border-[#54c4b6] text-[#7de0d2]'
+                              : 'bg-[#181c24] border-[#262c38] text-[#8e98aa] hover:text-[#cfd5e0]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-1 pt-0.5 text-[11px] text-[#b8c0cf]">
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span>Réduire musique stéréo (Mid-Side)</span>
+                        <input
+                          type="checkbox"
+                          checked={enhanceMidSide}
+                          disabled={enhancing}
+                          onChange={(e) => setEnhanceMidSide(e.target.checked)}
+                          className="accent-[#54c4b6]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span>Coupe-ronflette 50/60 Hz</span>
+                        <input
+                          type="checkbox"
+                          checked={enhanceRemoveHum}
+                          disabled={enhancing}
+                          onChange={(e) => setEnhanceRemoveHum(e.target.checked)}
+                          className="accent-[#54c4b6]"
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={enhancing || selectedAssetStreaming}
+                      onClick={() => void runEnhanceAudio()}
+                      className="w-full py-1.5 px-3 rounded bg-[#2f8b7d] hover:bg-[#38a393] text-[#0c1211] font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    >
+                      {enhancing ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          {enhanceLabel || 'Traitement…'} ({enhancePct}%)
+                        </>
+                      ) : (
+                        <>
+                          <AudioLines className="w-3.5 h-3.5" />
+                          Nettoyer &amp; Normaliser (DSP)
+                        </>
+                      )}
+                    </button>
+                    {enhancing && (
+                      <div className="w-full h-1.5 rounded-full bg-[#1d232f] overflow-hidden">
+                        <div
+                          className="h-full bg-[#54c4b6] transition-all duration-150"
+                          style={{ width: `${Math.max(4, enhancePct)}%` }}
+                        />
+                      </div>
+                    )}
+                    {selectedAssetStreaming && (
+                      <p className="text-[10px] text-[#e5a030]/90 leading-snug">
+                        Média long en streaming (&gt; 25 min / 250 Mo) : non décodé en RAM pour éviter de saturer le navigateur.
+                      </p>
+                    )}
+                    {selectedAssetEnhanced && !enhancing && (
+                      <button
+                        type="button"
+                        onClick={onRestoreOriginalAudio}
+                        className="w-full py-1 px-2.5 rounded bg-[#181c24] hover:bg-[#222835] border border-[#2f3748] text-[10.5px] text-[#cfd5e0] cursor-pointer"
+                      >
+                        Restaurer l’audio original
+                      </button>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={onNormalizeAudio}
                     className="w-full py-1.5 px-3 rounded bg-[#1d222c] hover:bg-[#272e3b] border border-[#323a4b] text-[11.5px] text-[#e6e9ef] cursor-pointer"
                   >
-                    Normaliser le volume (RMS)
+                    Normaliser le volume (LUFS)
                   </button>
                   <button
                     type="button"
