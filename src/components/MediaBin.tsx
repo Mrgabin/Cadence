@@ -1,16 +1,23 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   AudioLines,
   ChevronDown,
+  ChevronRight,
   Film,
   FileCode2,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   Layers,
   Loader2,
   Mic,
   MicOff,
   Music,
+  Play,
   Plus,
+  Search,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -21,6 +28,7 @@ import {
   Video,
   Wand2,
   Waves,
+  X,
 } from 'lucide-react';
 import type {
   AudioSettings,
@@ -37,6 +45,10 @@ import type {
 } from '../types/editor';
 import { ANIM_LABELS, CAPTION_STYLE_LABELS, LUT_LABELS, TRANSITION_LABELS } from '../types/editor';
 import type { EnhancerStrength } from '../engine/audioEnhancer';
+import {
+  extractFilesFromDataTransfer,
+  type ImportedFileEntry,
+} from '../engine/mediaImport';
 import { formatBytes, formatShortTime, formatSrtTime, gainToDb } from '../utils/time';
 
 interface MediaBinProps {
@@ -47,12 +59,15 @@ interface MediaBinProps {
   selectedClip: TimelineClip | null;
   visualizerMode: AudioVisualizerMode;
   onVisualizerModeChange: (mode: AudioVisualizerMode) => void;
-  onImportFiles: (files: FileList) => void;
+  onImportFiles: (files: FileList | ImportedFileEntry[]) => void;
   onImportXmlFile: (xmlText: string) => void;
   onOpenCapture: () => void;
   onOpenScanUpload: () => void;
   onAddAssetToTimeline: (asset: MediaAsset, trackOverride?: 'video' | 'video2' | 'audio' | 'audio2') => void;
   onDeleteAsset: (assetId: string) => void;
+  onDeleteFolder: (folderPath: string) => void;
+  previewAssetId: string | null;
+  onPreviewAsset: (assetId: string) => void;
   onOpenAssetContextMenu: (e: React.MouseEvent, asset: MediaAsset) => void;
   onOpenSilenceForAsset: (assetId: string) => void;
   onOpenAutoMontageForAsset: (assetId: string) => void;
@@ -168,6 +183,9 @@ export function MediaBin({
   onOpenScanUpload,
   onAddAssetToTimeline,
   onDeleteAsset,
+  onDeleteFolder,
+  previewAssetId,
+  onPreviewAsset,
   onOpenAssetContextMenu,
   onOpenSilenceForAsset,
   onOpenAutoMontageForAsset,
@@ -192,11 +210,14 @@ export function MediaBin({
   onImportTranscriptText,
 }: MediaBinProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const xmlInputRef = useRef<HTMLInputElement>(null);
   const srtInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const transcribeAbortRef = useRef<AbortController | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [currentFolder, setCurrentFolder] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [transDur, setTransDur] = useState(0.5);
   const [imageSubTab, setImageSubTab] = useState<'presets' | 'luts'>('presets');
   const [audioSubTab, setAudioSubTab] = useState<'normalize' | 'mix'>('normalize');
@@ -423,10 +444,157 @@ export function MediaBin({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onImportFiles(e.dataTransfer.files);
+    if (
+      (e.dataTransfer.items && e.dataTransfer.items.length > 0) ||
+      (e.dataTransfer.files && e.dataTransfer.files.length > 0)
+    ) {
+      void extractFilesFromDataTransfer(e.dataTransfer).then((entries) => {
+        if (entries.length > 0) {
+          onImportFiles(entries);
+        }
+      });
     }
   };
+
+  const libraryView = useMemo(() => {
+    const hasFolders = assets.some((a) => Boolean(a.folderPath));
+    const q = searchQuery.trim().toLowerCase();
+
+    if (q) {
+      const matched = assets.filter(
+        (a) =>
+          a.name.toLowerCase().includes(q) ||
+          (a.folderPath && a.folderPath.toLowerCase().includes(q))
+      );
+      return {
+        hasFolders,
+        isSearching: true,
+        breadcrumbs: [] as Array<{ label: string; path: string }>,
+        childFolders: [] as Array<{
+          name: string;
+          path: string;
+          fileCount: number;
+          subfolderCount: number;
+          previewThumb?: string;
+          videoCount: number;
+          audioCount: number;
+          imageCount: number;
+        }>,
+        visibleAssets: matched,
+      };
+    }
+
+    const prefix = currentFolder ? `${currentFolder}/` : '';
+    const folderMap = new Map<
+      string,
+      {
+        name: string;
+        path: string;
+        fileCount: number;
+        subfolders: Set<string>;
+        previewThumb?: string;
+        videoCount: number;
+        audioCount: number;
+        imageCount: number;
+      }
+    >();
+    const directAssets: MediaAsset[] = [];
+
+    for (const asset of assets) {
+      const fp = asset.folderPath ?? '';
+      if (fp === currentFolder) {
+        directAssets.push(asset);
+        continue;
+      }
+      if (currentFolder === '' ? fp.length > 0 : fp.startsWith(prefix)) {
+        const rest = currentFolder === '' ? fp : fp.slice(prefix.length);
+        const parts = rest.split('/');
+        const childName = parts[0];
+        const childPath = currentFolder ? `${currentFolder}/${childName}` : childName;
+        let entry = folderMap.get(childPath);
+        if (!entry) {
+          entry = {
+            name: childName,
+            path: childPath,
+            fileCount: 0,
+            subfolders: new Set<string>(),
+            previewThumb: undefined,
+            videoCount: 0,
+            audioCount: 0,
+            imageCount: 0,
+          };
+          folderMap.set(childPath, entry);
+        }
+        entry.fileCount += 1;
+        if (parts.length > 1) {
+          entry.subfolders.add(parts[1]);
+        }
+        if (!entry.previewThumb && asset.thumbnails[0]) {
+          entry.previewThumb = asset.thumbnails[0];
+        }
+        if (asset.kind === 'audio') entry.audioCount += 1;
+        else if (asset.kind === 'image') entry.imageCount += 1;
+        else entry.videoCount += 1;
+      }
+    }
+
+    const childFolders = Array.from(folderMap.values())
+      .map((f) => ({
+        name: f.name,
+        path: f.path,
+        fileCount: f.fileCount,
+        subfolderCount: f.subfolders.size,
+        previewThumb: f.previewThumb,
+        videoCount: f.videoCount,
+        audioCount: f.audioCount,
+        imageCount: f.imageCount,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
+
+    const breadcrumbs: Array<{ label: string; path: string }> = [];
+    if (currentFolder) {
+      const segs = currentFolder.split('/');
+      let acc = '';
+      for (const seg of segs) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        breadcrumbs.push({ label: seg, path: acc });
+      }
+    }
+
+    return {
+      hasFolders,
+      isSearching: false,
+      breadcrumbs,
+      childFolders,
+      visibleAssets: directAssets,
+    };
+  }, [assets, currentFolder, searchQuery]);
+
+  // Step back automatically if the active folder was removed
+  useEffect(() => {
+    if (!currentFolder) return;
+    const prefix = `${currentFolder}/`;
+    const exists = assets.some(
+      (a) => a.folderPath === currentFolder || Boolean(a.folderPath?.startsWith(prefix))
+    );
+    if (!exists) {
+      const parts = currentFolder.split('/');
+      let fallback = '';
+      for (let len = parts.length - 1; len > 0; len--) {
+        const candidate = parts.slice(0, len).join('/');
+        const candidatePrefix = `${candidate}/`;
+        if (
+          assets.some(
+            (a) => a.folderPath === candidate || Boolean(a.folderPath?.startsWith(candidatePrefix))
+          )
+        ) {
+          fallback = candidate;
+          break;
+        }
+      }
+      setCurrentFolder(fallback);
+    }
+  }, [assets, currentFolder]);
 
   return (
     <aside className="w-[292px] shrink-0 bg-[#12151b] border-r border-[#232833] flex flex-col min-h-0 select-none">
@@ -472,6 +640,19 @@ export function MediaBin({
               }}
             />
             <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  onImportFiles(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+            />
+            <input
               ref={xmlInputRef}
               type="file"
               accept=".xml"
@@ -497,7 +678,7 @@ export function MediaBin({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
               }}
-              className={`rounded-md border border-dashed px-3 py-4 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors ${
+              className={`rounded-md border border-dashed px-3 py-3.5 flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors ${
                 dragOver
                   ? 'border-[#e5a030] bg-[#e5a030]/10 text-[#f3f5f8]'
                   : 'border-[#313847] bg-[#171b23] hover:border-[#4b556b] text-[#9aa4b6]'
@@ -505,11 +686,32 @@ export function MediaBin({
             >
               <Upload className="w-4 h-4 text-[#e5a030]" />
               <span className="text-[12.5px] font-medium text-[#e4e7ee]">
-                {importing ? 'Décodage audio en cours...' : 'Importer vos vidéos'}
+                {importing ? 'Import en cours...' : 'Importer fichiers ou dossiers'}
               </span>
               <span className="text-[10.5px] text-[#788296]">
-                MP4, WebM, MOV, MP3, WAV ou photos
+                Glissez vidéos, sons, images ou un dossier complet
               </span>
+            </div>
+
+            {/* Quick import mode row: Files / Folder */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="py-1.5 px-2 rounded bg-[#181c24] hover:bg-[#232936] border border-[#2a3140] text-[11px] font-medium text-[#e4e7ee] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#e5a030]" />
+                Fichiers
+              </button>
+              <button
+                type="button"
+                onClick={() => folderInputRef.current?.click()}
+                title="Importer un dossier entier avec son arborescence"
+                className="py-1.5 px-2 rounded bg-[#181c24] hover:bg-[#232936] border border-[#e5a030]/40 text-[11px] font-medium text-[#f2be63] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-[#e5a030]" />
+                Dossier
+              </button>
             </div>
 
             {/* Capture / Scan to Upload / XML import actions */}
@@ -547,16 +749,168 @@ export function MediaBin({
               <span className="text-[12px] font-medium text-[#a3adc0]">
                 Bibliothèque ({assets.length})
               </span>
+              {currentFolder && !libraryView.isSearching && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parts = currentFolder.split('/');
+                    parts.pop();
+                    setCurrentFolder(parts.join('/'));
+                  }}
+                  className="inline-flex items-center gap-1 text-[10.5px] text-[#e5a030] hover:underline cursor-pointer"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  Retour
+                </button>
+              )}
             </div>
+
+            {/* Search bar when library has items */}
+            {assets.length > 0 && (
+              <div className="relative">
+                <Search className="w-3 h-3 text-[#6f798e] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Rechercher un fichier ou dossier…"
+                  className="w-full pl-7 pr-7 py-1.5 rounded bg-[#0f1218] border border-[#252b37] text-[11px] text-[#e6e9ef] placeholder-[#656f84] focus:outline-none focus:border-[#e5a030]/70"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Effacer la recherche"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#6f798e] hover:text-[#eef0f4] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Breadcrumbs when folders exist */}
+            {!libraryView.isSearching && (libraryView.hasFolders || currentFolder) && (
+              <div className="flex items-center flex-wrap gap-1 px-2 py-1.5 rounded bg-[#0f1218] border border-[#222835] text-[10.5px]">
+                <button
+                  type="button"
+                  onClick={() => setCurrentFolder('')}
+                  className={`inline-flex items-center gap-1 cursor-pointer hover:text-[#f2be63] ${
+                    currentFolder === '' ? 'text-[#eef0f4] font-medium' : 'text-[#848ea2]'
+                  }`}
+                >
+                  <FolderOpen className="w-3 h-3 text-[#e5a030]" />
+                  Racine
+                </button>
+                {libraryView.breadcrumbs.map((crumb, idx) => {
+                  const isLast = idx === libraryView.breadcrumbs.length - 1;
+                  return (
+                    <span key={crumb.path} className="inline-flex items-center gap-1 min-w-0">
+                      <ChevronRight className="w-3 h-3 text-[#596275] shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() => setCurrentFolder(crumb.path)}
+                        className={`truncate max-w-[115px] cursor-pointer hover:text-[#f2be63] ${
+                          isLast ? 'text-[#f2be63] font-medium' : 'text-[#848ea2]'
+                        }`}
+                        title={crumb.path}
+                      >
+                        {crumb.label}
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
 
             {assets.length === 0 && (
               <p className="text-[11px] text-[#737e93] leading-relaxed py-2">
-                Importez vos vidéos, audios ou photos ci-dessus pour démarrer votre montage.
+                Importez vos vidéos, sons, photos ou un dossier entier d’assets pour retrouver toute votre arborescence ici.
+              </p>
+            )}
+
+            {/* Subfolders */}
+            {libraryView.childFolders.length > 0 && (
+              <div className="space-y-1.5">
+                {libraryView.childFolders.map((folder) => {
+                  const breakdown = [
+                    folder.videoCount > 0 ? `${folder.videoCount} vid.` : '',
+                    folder.audioCount > 0 ? `${folder.audioCount} son${folder.audioCount > 1 ? 's' : ''}` : '',
+                    folder.imageCount > 0 ? `${folder.imageCount} img.` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <div
+                      key={folder.path}
+                      onClick={() => setCurrentFolder(folder.path)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setCurrentFolder(folder.path);
+                        }
+                      }}
+                      title={`Ouvrir le dossier « ${folder.path} »`}
+                      className="group rounded-md bg-[#161b24] hover:bg-[#1e2431] border border-[#2a3140] hover:border-[#e5a030]/55 px-2.5 py-2 flex items-center gap-2.5 cursor-pointer transition-colors"
+                    >
+                      <div className="w-9 h-9 rounded bg-[#e5a030]/12 border border-[#e5a030]/30 shrink-0 flex items-center justify-center overflow-hidden relative">
+                        {folder.previewThumb ? (
+                          <>
+                            <img
+                              src={folder.previewThumb}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover opacity-45"
+                            />
+                            <Folder className="w-4 h-4 text-[#f2be63] absolute drop-shadow" />
+                          </>
+                        ) : (
+                          <Folder className="w-4 h-4 text-[#e5a030]" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[12px] font-medium text-[#eef0f4] truncate">
+                          {folder.name}
+                        </div>
+                        <div className="text-[10px] text-[#848ea2] truncate">
+                          {folder.fileCount} fichier{folder.fileCount > 1 ? 's' : ''}
+                          {folder.subfolderCount > 0
+                            ? ` · ${folder.subfolderCount} dossier${folder.subfolderCount > 1 ? 's' : ''}`
+                            : ''}
+                          {breakdown ? ` · ${breakdown}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteFolder(folder.path);
+                        }}
+                        aria-label={`Supprimer le dossier ${folder.name}`}
+                        title={`Supprimer le dossier « ${folder.name} » et son contenu`}
+                        className="opacity-0 group-hover:opacity-100 text-[#697387] hover:text-[#e06c6c] cursor-pointer p-1 transition-opacity"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#697387] group-hover:text-[#f2be63] shrink-0" />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {libraryView.isSearching && libraryView.visibleAssets.length === 0 && (
+              <p className="text-[11px] text-[#737e93] py-2">
+                Aucun fichier ne correspond à « {searchQuery} ».
               </p>
             )}
 
             <div className="space-y-2">
-              {assets.map((asset) => (
+              {libraryView.visibleAssets.map((asset) => {
+                const isPreviewing = previewAssetId === asset.id;
+                return (
                 <div
                   key={asset.id}
                   draggable
@@ -566,10 +920,25 @@ export function MediaBin({
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
                   onContextMenu={(e) => onOpenAssetContextMenu(e, asset)}
-                  title="Glisser-déposer directement sur la timeline"
-                  className="group rounded-md bg-[#181c24] border border-[#262c38] hover:border-[#3c4558] transition-colors overflow-hidden cursor-grab active:cursor-grabbing"
+                  title="Cliquer pour prévisualiser · Glisser-déposer sur la timeline"
+                  className={`group rounded-md border transition-colors overflow-hidden cursor-grab active:cursor-grabbing ${
+                    isPreviewing
+                      ? 'bg-[#1d222d] border-[#e5a030] ring-1 ring-[#e5a030]/35'
+                      : 'bg-[#181c24] border-[#262c38] hover:border-[#3c4558]'
+                  }`}
                 >
-                  <div className="flex items-stretch">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onPreviewAsset(asset.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onPreviewAsset(asset.id);
+                      }
+                    }}
+                    className="flex items-stretch cursor-pointer"
+                  >
                     <div className="w-[70px] h-[50px] bg-[#0e1116] shrink-0 overflow-hidden relative flex items-center justify-center">
                       {asset.thumbnails[0] ? (
                         <img
@@ -581,14 +950,40 @@ export function MediaBin({
                       ) : (
                         <Music className="w-4 h-4 text-[#2f8b7d]" />
                       )}
+                      {asset.kind !== 'image' && (
+                        <span
+                          className={`absolute inset-0 flex items-center justify-center bg-black/35 transition-opacity ${
+                            isPreviewing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          <span className="w-6 h-6 rounded-full bg-[#e5a030]/90 text-[#111317] flex items-center justify-center shadow">
+                            <Play className="w-3 h-3 fill-current ml-0.5" />
+                          </span>
+                        </span>
+                      )}
                       <span className="absolute bottom-0.5 right-0.5 bg-black/75 px-1 rounded text-[10px] font-mono text-[#eef0f4]">
                         {formatShortTime(asset.duration)}
                       </span>
                     </div>
                     <div className="flex-1 min-w-0 px-2.5 py-1.5 flex flex-col justify-between">
-                      <p className="text-[12px] font-medium text-[#e6e9ef] truncate" title={asset.name}>
+                      <p className={`text-[12px] font-medium truncate ${isPreviewing ? 'text-[#f2be63]' : 'text-[#e6e9ef]'}`} title={asset.name}>
                         {asset.name}
                       </p>
+                      {libraryView.isSearching && asset.folderPath && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSearchQuery('');
+                            setCurrentFolder(asset.folderPath ?? '');
+                          }}
+                          className="inline-flex items-center gap-1 text-[9.5px] text-[#e5a030] hover:underline truncate text-left cursor-pointer max-w-full"
+                          title={`Ouvrir ${asset.folderPath}`}
+                        >
+                          <Folder className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">{asset.folderPath.replace(/\//g, ' / ')}</span>
+                        </button>
+                      )}
                       <div className="flex items-center gap-1.5 text-[10.5px] text-[#7f899d] truncate">
                         <span>
                           {asset.kind === 'demo'
@@ -694,7 +1089,8 @@ export function MediaBin({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}

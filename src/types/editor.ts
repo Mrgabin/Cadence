@@ -214,6 +214,7 @@ export interface TranscriptCue {
 export interface MediaAsset {
   id: string;
   name: string;
+  folderPath?: string; // relative folder tree path (e.g. "Assets Vidéo/Sons"), undefined for root
   kind: MediaKind;
   duration: number;
   width: number;

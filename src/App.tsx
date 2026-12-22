@@ -54,7 +54,11 @@ import {
 } from './engine/audioEnhancer';
 import { computeColorStats } from './engine/colorEngine';
 import { computeAudioSyncOffset } from './engine/audioSync';
-import { importLocalMediaFile } from './engine/mediaImport';
+import {
+  importLocalMediaFile,
+  isSupportedMediaFile,
+  type ImportedFileEntry,
+} from './engine/mediaImport';
 import { importClipsFromFcpXml } from './engine/xmlExchange';
 import { parseTranscriptText } from './engine/transcriptEngine';
 import { renderTimelineAudioMix } from './engine/audioExport';
@@ -71,6 +75,7 @@ import { clipDuration, createId, formatShortTime } from './utils/time';
 import { TopBar } from './components/TopBar';
 import { MediaBin } from './components/MediaBin';
 import { PreviewStage, type PreviewCanvasMode } from './components/PreviewStage';
+import { SourcePreview } from './components/SourcePreview';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Timeline } from './components/Timeline';
 import { SilenceAnalyzerView } from './components/SilenceAnalyzerView';
@@ -151,6 +156,7 @@ export default function App() {
   );
 
   const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [previewAssetId, setPreviewAssetId] = useState<string | null>(null);
   const [clips, setClips] = useState<TimelineClip[]>([]);
   const [overlays, setOverlays] = useState<TextOverlay[]>([]);
   const [markers, setMarkers] = useState<TimelineMarker[]>([]);
@@ -646,21 +652,57 @@ export default function App() {
     setIsPlaying(willPlay);
   }, [totalDuration, isPlaying, playhead, syncVideoElements]);
 
-  // Import media files into the library (user decides when to place them on the timeline)
-  const handleImportFiles = async (files: FileList) => {
+  // Import media files or full folder trees into the library (user decides when to place them on the timeline)
+  const handleImportFiles = async (input: FileList | ImportedFileEntry[]) => {
+    const entries: ImportedFileEntry[] = Array.isArray(input)
+      ? input.filter((e) => isSupportedMediaFile(e.file))
+      : Array.from(input)
+          .filter(isSupportedMediaFile)
+          .map((file) => ({ file }));
+
+    if (entries.length === 0) {
+      showToast('Aucun média compatible trouvé dans cette sélection (vidéo, audio ou image).');
+      return;
+    }
+
     setImporting(true);
     try {
       const imported: MediaAsset[] = [];
-      for (const file of Array.from(files)) {
-        imported.push(await importLocalMediaFile(file));
+      let skipped = 0;
+      for (const entry of entries) {
+        try {
+          imported.push(await importLocalMediaFile(entry.file, entry.folderPath));
+        } catch {
+          skipped += 1;
+        }
+      }
+      if (imported.length === 0) {
+        showToast('Impossible de lire les fichiers sélectionnés.');
+        return;
       }
       setAssets((prev) => [...imported, ...prev]);
-      if (imported.length > 0) {
-        const first = imported[0];
-        setSilenceTargetAssetId((prev) => prev ?? first.id);
-        setAutoTargetAssetId((prev) => prev ?? first.id);
-        const streamed = imported.filter((a) => a.streamingAudio && a.file);
-        for (const a of streamed) startStreamingWaveformAnalysis(a);
+      const first = imported[0];
+      setSilenceTargetAssetId((prev) => prev ?? first.id);
+      setAutoTargetAssetId((prev) => prev ?? first.id);
+      const streamed = imported.filter((a) => a.streamingAudio && a.file);
+      for (const a of streamed) startStreamingWaveformAnalysis(a);
+
+      const folderSet = new Set<string>();
+      const topFolders = new Set<string>();
+      for (const a of imported) {
+        if (!a.folderPath) continue;
+        folderSet.add(a.folderPath);
+        topFolders.add(a.folderPath.split('/')[0]);
+      }
+
+      if (folderSet.size > 0) {
+        const folderLabel =
+          topFolders.size === 1 ? `« ${Array.from(topFolders)[0]} »` : `${topFolders.size} dossiers`;
+        const skippedNote = skipped > 0 ? ` (${skipped} ignoré${skipped > 1 ? 's' : ''})` : '';
+        showToast(
+          `Dossier ${folderLabel} importé : ${imported.length} fichier${imported.length > 1 ? 's' : ''} dans ${folderSet.size} dossier${folderSet.size > 1 ? 's' : ''}${skippedNote}`
+        );
+      } else {
         showToast(
           streamed.length > 0
             ? `Importé en streaming audio direct — extraction réelle de la forme d’onde en cours…`
@@ -833,6 +875,44 @@ export default function App() {
     if (target?.url) URL.revokeObjectURL(target.url);
     setAssets((prev) => prev.filter((a) => a.id !== assetId));
     commitTimeline(clips.filter((c) => c.assetId !== assetId));
+  };
+
+  const handleDeleteFolder = (folderPath: string) => {
+    const prefix = `${folderPath}/`;
+    const toRemove = assets.filter(
+      (a) => a.folderPath === folderPath || Boolean(a.folderPath?.startsWith(prefix))
+    );
+    if (toRemove.length === 0) return;
+    const removeIds = new Set(toRemove.map((a) => a.id));
+    for (const target of toRemove) {
+      const vid = videoElementsRef.current.get(target.id);
+      if (vid) {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.load();
+        videoElementsRef.current.delete(target.id);
+      }
+      const aud = audioElementsRef.current.get(target.id);
+      if (aud) {
+        aud.pause();
+        aud.removeAttribute('src');
+        aud.load();
+        audioElementsRef.current.delete(target.id);
+      }
+      imageElementsRef.current.delete(target.id);
+      originalAudioBuffersRef.current.delete(target.id);
+      const abortCtrl = waveformAbortsRef.current.get(target.id);
+      if (abortCtrl) {
+        abortCtrl.abort();
+        waveformAbortsRef.current.delete(target.id);
+      }
+      audioEngineRef.current?.clearReversedCache(target.id);
+      if (target.url) URL.revokeObjectURL(target.url);
+    }
+    setAssets((prev) => prev.filter((a) => !removeIds.has(a.id)));
+    commitTimeline(clips.filter((c) => !removeIds.has(c.assetId)));
+    const folderName = folderPath.split('/').pop() ?? folderPath;
+    showToast(`Dossier « ${folderName} » supprimé (${toRemove.length} élément${toRemove.length > 1 ? 's' : ''})`);
   };
 
   const handleSplitAtTime = useCallback(
@@ -2123,6 +2203,12 @@ export default function App() {
               onOpenScanUpload={() => setScanOpen(true)}
               onAddAssetToTimeline={handleAddAssetToTimeline}
               onDeleteAsset={handleDeleteAsset}
+              onDeleteFolder={handleDeleteFolder}
+              previewAssetId={previewAssetId}
+              onPreviewAsset={(id) => {
+                setIsPlaying(false);
+                setPreviewAssetId(id);
+              }}
               onOpenAssetContextMenu={openAssetContextMenu}
               onOpenSilenceForAsset={(id) => {
                 setIsPlaying(false);
@@ -2178,37 +2264,61 @@ export default function App() {
               onImportTranscriptText={handleUpdateTranscript}
             />
 
-            <PreviewStage
-              playhead={playhead}
-              previewTime={skimEnabled && skimTime !== null && !isPlaying ? skimTime : playhead}
-              isSkimming={skimEnabled && skimTime !== null && !isPlaying}
-              totalDuration={totalDuration}
-              isPlaying={isPlaying}
-              isLooping={isLooping}
-              isMuted={isMuted}
-              aspectRatio={aspectRatio}
-              meterLevel={meter.rms}
-              meterDb={meter.db}
-              clips={clips}
-              selectedClip={selectedClip}
-              canvasMode={canvasMode}
-              assets={assetMap}
-              overlays={overlays}
-              trackStates={trackStates}
-              visualizerMode={visualizerMode}
-              spectrumData={vizData.spectrum}
-              waveformData={vizData.waveform}
-              videoElements={videoElementsRef.current}
-              imageElements={imageElementsRef.current}
-              onCanvasModeChange={setCanvasMode}
-              onSelectActiveAtPlayhead={handleSelectActiveAtPlayhead}
-              onUpdateClipEffects={handleUpdateClipEffects}
-              onTogglePlay={handleTogglePlay}
-              onSeek={handleSeek}
-              onToggleLoop={() => setIsLooping((l) => !l)}
-              onToggleMute={() => setIsMuted((m) => !m)}
-              onAspectChange={setAspectRatio}
-            />
+            <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+              <PreviewStage
+                playhead={playhead}
+                previewTime={skimEnabled && skimTime !== null && !isPlaying ? skimTime : playhead}
+                isSkimming={skimEnabled && skimTime !== null && !isPlaying}
+                totalDuration={totalDuration}
+                isPlaying={isPlaying}
+                isLooping={isLooping}
+                isMuted={isMuted}
+                aspectRatio={aspectRatio}
+                meterLevel={meter.rms}
+                meterDb={meter.db}
+                clips={clips}
+                selectedClip={selectedClip}
+                canvasMode={canvasMode}
+                assets={assetMap}
+                overlays={overlays}
+                trackStates={trackStates}
+                visualizerMode={visualizerMode}
+                spectrumData={vizData.spectrum}
+                waveformData={vizData.waveform}
+                videoElements={videoElementsRef.current}
+                imageElements={imageElementsRef.current}
+                onCanvasModeChange={setCanvasMode}
+                onSelectActiveAtPlayhead={handleSelectActiveAtPlayhead}
+                onUpdateClipEffects={handleUpdateClipEffects}
+                onTogglePlay={handleTogglePlay}
+                onSeek={handleSeek}
+                onToggleLoop={() => setIsLooping((l) => !l)}
+                onToggleMute={() => setIsMuted((m) => !m)}
+                onAspectChange={setAspectRatio}
+              />
+              {(() => {
+                const activePreview = previewAssetId ? assetMap.get(previewAssetId) ?? null : null;
+                if (!activePreview) return null;
+                const targetFolder = activePreview.folderPath ?? '';
+                const siblings = assets.filter((a) => (a.folderPath ?? '') === targetFolder);
+                const idx = siblings.findIndex((a) => a.id === activePreview.id);
+                return (
+                  <SourcePreview
+                    asset={activePreview}
+                    onClose={() => setPreviewAssetId(null)}
+                    onAddToTimeline={(asset, trackOverride) => {
+                      handleAddAssetToTimeline(asset, trackOverride);
+                    }}
+                    canStepPrev={idx > 0}
+                    canStepNext={idx >= 0 && idx < siblings.length - 1}
+                    onStepAsset={(dir) => {
+                      const next = siblings[idx + dir];
+                      if (next) setPreviewAssetId(next.id);
+                    }}
+                  />
+                );
+              })()}
+            </div>
 
             <InspectorPanel
               selectedClip={selectedClip}
