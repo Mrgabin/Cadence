@@ -1,0 +1,6 @@
+{
+  "name": "Cadence",
+  "description": "Éditeur vidéo non linéaire avec suppression des silences par traitement du signal audio (RMS, spectrogramme STFT, ZCR), détection algorithmique des temps forts et transcription automatique de sous-titres animés.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
