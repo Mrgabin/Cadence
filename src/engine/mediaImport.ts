@@ -39,10 +39,10 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
     const duration = Math.max(0.5, audioBuffer?.duration ?? probedDuration);
     const peaks = audioBuffer
       ? extractWaveformPeaks(audioBuffer, 640)
-      : extractStreamingWaveformPeaks(640);
+      : extractStreamingWaveformPeaks();
     const audioNote = streamingAudio
       ? file.size > MAX_DECODE_AUDIO_BYTES || probedDuration > MAX_DECODE_AUDIO_DURATION_SEC
-        ? 'Audio long lu en streaming direct (sans limite RAM)'
+        ? 'Audio long en streaming direct · extraction réelle de la forme d’onde'
         : 'Audio lu en streaming direct'
       : undefined;
     return {
@@ -57,6 +57,8 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
       file,
       audioBuffer,
       streamingAudio,
+      waveformStatus: streamingAudio ? 'idle' : 'ready',
+      waveformProgress: streamingAudio ? 0 : 100,
       audioNote,
       peaks,
       thumbnails: [],
@@ -72,10 +74,10 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
   const duration = Math.max(0.5, meta.duration || decoded?.duration || 5);
   const peaks = decoded
     ? extractWaveformPeaks(decoded, 720)
-    : extractStreamingWaveformPeaks(720);
+    : extractStreamingWaveformPeaks();
   const audioNote = streamingAudio
     ? file.size > MAX_DECODE_AUDIO_BYTES || duration > MAX_DECODE_AUDIO_DURATION_SEC
-      ? 'Vidéo longue : audio lu en streaming direct (sans limite mémoire du navigateur)'
+      ? 'Vidéo longue en streaming direct · extraction réelle de la forme d’onde'
       : 'Audio lu en streaming direct via le lecteur vidéo du navigateur'
     : undefined;
   const thumbnails = await extractVideoThumbnails(url, duration, 8).catch(() => []);
@@ -92,6 +94,8 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
     file,
     audioBuffer: decoded,
     streamingAudio,
+    waveformStatus: streamingAudio ? 'idle' : 'ready',
+    waveformProgress: streamingAudio ? 0 : 100,
     audioNote,
     peaks,
     thumbnails,

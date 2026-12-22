@@ -91,16 +91,18 @@ export function AutoMontageView({
           silenceParams.bandpassVoice
         );
         silenceRes = detectSilencesFromFeatures(spectral, silenceParams);
+      } else if (selectedAsset.streamingFeatures) {
+        silenceRes = detectSilencesFromFeatures(selectedAsset.streamingFeatures, silenceParams);
       }
       if (cancelled) return;
       setAudioData(silenceRes);
-      setProgress(selectedAsset.audioBuffer ? 42 : 18);
+      setProgress(silenceRes ? 42 : 18);
 
       const visualRes = await analyzeVisualContent(
         selectedAsset,
         2.5,
         (pct) => {
-          const base = selectedAsset.audioBuffer ? 42 : 18;
+          const base = silenceRes ? 42 : 18;
           if (!cancelled) setProgress(base + Math.round(pct * ((100 - base) / 100)));
         }
       );
@@ -113,7 +115,7 @@ export function AutoMontageView({
     return () => {
       cancelled = true;
     };
-  }, [selectedAsset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedAsset?.id, selectedAsset?.waveformStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const result: AutoMontageResult | null = useMemo(() => {
     if (!selectedAsset || !visualData) return null;
@@ -247,10 +249,10 @@ export function AutoMontageView({
               Retour à l’éditeur
             </button>
             <h1 className="font-display text-[22px] font-bold tracking-tight text-[#eef0f4]">
-              Auto-montage algorithmique (bêta)
+              Auto-montage (mode monteur, sans IA)
             </h1>
             <p className="text-[13px] text-[#8e98aa] leading-relaxed">
-              Détection expérimentale des temps forts et arcs d’action (début, action, fin) sans intelligence artificielle : fusion de l’énergie RMS, du flux spectral, des coupes visuelles HSV, du mouvement et du score texte TF-IDF.
+              Construit un vrai montage narratif : intro, mise en place / explication, événement complet et réaction. Coupe les blancs, varie coupes franches et transitions occasionnelles, sans ajouter de son ni d’IA.
             </p>
           </div>
 
@@ -286,12 +288,12 @@ export function AutoMontageView({
           </div>
         )}
 
-        {selectedAsset && !selectedAsset.audioBuffer && !analyzing && (
+        {selectedAsset && !selectedAsset.audioBuffer && !selectedAsset.streamingFeatures && !analyzing && (
           <div className="rounded-md bg-[#151a22] border border-[#2f3b4d] px-4 py-2.5 text-[12px] text-[#b9c6d8] leading-relaxed">
             <strong className="text-[#54c4b6]">Mode vidéo longue / streaming actif :</strong>{' '}
             {selectedAsset.kind === 'audio'
-              ? 'Cet audio est trop long pour être décodé en RAM dans le navigateur : l’auto-montage nécessite une piste audio décodée (≤ 500 Mo / 45 min).'
-              : 'L’audio n’est pas décodé entièrement en RAM (> 500 Mo / 45 min ou codec non décodable). La détection s’appuie sur le mouvement visuel, les coupes HSV (jusqu’à 240 échantillons répartis sur toute la vidéo) et votre transcription si importée.'}
+              ? 'Lancez l’extraction streaming dans l’onglet Silences pour analyser cette piste audio longue sans limite mémoire.'
+              : 'L’extraction audio réelle est en cours ou indisponible. La détection s’appuie sur le mouvement visuel, les coupes HSV (jusqu’à 240 échantillons répartis sur toute la vidéo) et votre transcription si importée.'}
           </div>
         )}
 
@@ -425,7 +427,16 @@ export function AutoMontageView({
                               {active && <Check className="w-3 h-3 stroke-[3]" />}
                             </span>
                             <span className="font-semibold text-[#eef0f4]">
-                              {String(idx + 1).padStart(2, '0')}. Séquence d’action
+                              {String(idx + 1).padStart(2, '0')}.{' '}
+                              {cand.role === 'intro'
+                                ? 'Intro / Accroche'
+                                : cand.role === 'context'
+                                  ? 'Explication / Contexte'
+                                  : cand.role === 'outro'
+                                    ? 'Conclusion'
+                                    : cand.role === 'reaction'
+                                      ? 'Fin / Réaction'
+                                      : 'Événement / Action'}
                             </span>
                             <span className="font-mono text-[12px] text-[#a3adc0]">
                               {formatTimecode(cand.start)} → {formatTimecode(cand.end)}
@@ -433,6 +444,19 @@ export function AutoMontageView({
                             <span className="text-[11.5px] text-[#7c879b]">
                               · {cand.duration.toFixed(1)} s
                             </span>
+                            {cand.suggestedTransition && cand.suggestedTransition !== 'none' && (
+                              <span className="text-[10.5px] font-mono text-[#54c4b6]">
+                                · {cand.suggestedTransition === 'fade-black'
+                                  ? 'Fondu noir'
+                                  : cand.suggestedTransition === 'crossfade'
+                                    ? 'Fondu enchaîné'
+                                    : cand.suggestedTransition === 'zoom-in'
+                                      ? 'Zoom'
+                                      : cand.suggestedTransition === 'slide-left'
+                                        ? 'Glissement'
+                                        : cand.suggestedTransition}
+                              </span>
+                            )}
                           </div>
                           {cand.hookText && (
                             <p className="text-[12.5px] text-[#c7cdd9] leading-snug pt-0.5">
@@ -607,6 +631,28 @@ export function AutoMontageView({
 
         <div className="pt-3 border-t border-[#232833] space-y-2.5 text-[12px] text-[#cfd5e0]">
           <label className="flex items-center justify-between cursor-pointer">
+            <span>Inclure l’intro &amp; le contexte</span>
+            <input
+              type="checkbox"
+              checked={weights.includeIntro !== false}
+              onChange={(e) =>
+                setWeights({ ...weights, includeIntro: e.target.checked })
+              }
+              className="accent-[#e5a030]"
+            />
+          </label>
+          <label className="flex items-center justify-between cursor-pointer">
+            <span>Rythme monteur (zooms subtils, sans son)</span>
+            <input
+              type="checkbox"
+              checked={weights.editorRhythm !== false}
+              onChange={(e) =>
+                setWeights({ ...weights, editorRhythm: e.target.checked })
+              }
+              className="accent-[#e5a030]"
+            />
+          </label>
+          <label className="flex items-center justify-between cursor-pointer">
             <span>Couper les blancs dans chaque extrait</span>
             <input
               type="checkbox"
@@ -618,7 +664,7 @@ export function AutoMontageView({
             />
           </label>
           <label className="flex items-center justify-between cursor-pointer">
-            <span>Ajouter des transitions douces</span>
+            <span>Transitions de temps en temps</span>
             <input
               type="checkbox"
               checked={weights.addTransitions}

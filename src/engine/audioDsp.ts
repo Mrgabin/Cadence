@@ -201,15 +201,18 @@ export interface SpectralFeaturesCache {
   sampleRate: number;
   hopSec: number;
   frameDb: Float32Array;
+  framePeak?: Float32Array;
   frameZcr: Float32Array;
   frameFlux: Float32Array;
   frameFlatness: Float32Array;
   frameCentroid: Float32Array;
   spectrogram: Float32Array[];
+  spectrogramHopSec?: number;
   freqBins: number;
   noiseFloorDb: number;
   suggestedThresholdDb: number;
   bandpassUsed: boolean;
+  isPartial?: boolean;
 }
 
 /**
@@ -532,19 +535,11 @@ export async function decodeAudioFromFile(
 }
 
 /**
- * Lightweight placeholder waveform peaks for streamed long media files
- * where full PCM decoding into RAM is intentionally skipped.
+ * Returns an empty peak array while real streaming audio analysis runs.
+ * We intentionally NEVER synthesize fake sine-wave waveforms.
  */
-export function extractStreamingWaveformPeaks(bucketCount = 640): number[] {
-  const peaks: number[] = new Array(bucketCount);
-  for (let i = 0; i < bucketCount; i++) {
-    const wave =
-      0.24 +
-      0.1 * Math.sin(i * 0.23) +
-      0.06 * Math.sin(i * 0.71 + 1.3);
-    peaks[i] = Math.max(0.12, Math.min(0.45, wave));
-  }
-  return peaks;
+export function extractStreamingWaveformPeaks(): number[] {
+  return [];
 }
 
 /**

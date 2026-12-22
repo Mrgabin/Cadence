@@ -225,6 +225,28 @@ export interface MediaAsset {
   streamingAudio?: boolean; // true when audio is streamed via native <video>/<audio> (e.g. very long files)
   audioNote?: string;
   audioEnhanced?: boolean; // true when pure-DSP voice/action cleanup has been applied non-destructively
+  streamingFeatures?: {
+    assetId: string;
+    duration: number;
+    sampleRate: number;
+    hopSec: number;
+    frameDb: Float32Array;
+    framePeak?: Float32Array;
+    frameZcr: Float32Array;
+    frameFlux: Float32Array;
+    frameFlatness: Float32Array;
+    frameCentroid: Float32Array;
+    spectrogram: Float32Array[];
+    spectrogramHopSec?: number;
+    freqBins: number;
+    noiseFloorDb: number;
+    suggestedThresholdDb: number;
+    bandpassUsed: boolean;
+    isPartial?: boolean;
+  };
+  waveformStatus?: 'idle' | 'analyzing' | 'ready' | 'unsupported';
+  waveformProgress?: number; // 0..100
+  waveformError?: string;
   peaks: number[]; // normalized 0..1 peak array for waveform rendering
   thumbnails: string[]; // data URLs for filmstrip preview
   transcript: TranscriptCue[];
@@ -342,6 +364,8 @@ export interface VisualAnalysisResult {
   cuts: SceneCut[];
 }
 
+export type EditorSegmentRole = 'intro' | 'context' | 'action' | 'reaction' | 'outro';
+
 export interface AutoMontageWeights {
   audioEnergy: number;
   spectralFlux: number;
@@ -354,6 +378,8 @@ export interface AutoMontageWeights {
   removeSilencesInside: boolean;
   addTransitions: boolean;
   addCaptions: boolean;
+  includeIntro?: boolean;
+  editorRhythm?: boolean;
 }
 
 export interface ScoredCue extends TranscriptCue {
@@ -386,6 +412,8 @@ export interface HighlightCandidate {
   selected: boolean;
   wpm: number;
   cutCount: number;
+  role?: EditorSegmentRole;
+  suggestedTransition?: TransitionType;
 }
 
 export interface AutoMontageResult {
@@ -574,12 +602,14 @@ export const DEFAULT_AUTO_MONTAGE_WEIGHTS: AutoMontageWeights = {
   motion: 0.2,
   cutDensity: 0.1,
   transcript: 0.16,
-  sensitivity: 0.65,
-  minClipDuration: 3.5,
-  maxClipDuration: 12,
+  sensitivity: 0.55,
+  minClipDuration: 4,
+  maxClipDuration: 20,
   removeSilencesInside: true,
   addTransitions: true,
   addCaptions: true,
+  includeIntro: true,
+  editorRhythm: true,
 };
 
 export const TRANSITION_LABELS: Record<TransitionType, string> = {

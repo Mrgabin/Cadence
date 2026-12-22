@@ -139,6 +139,8 @@ function formatTrackBadge(trackId: string): { title: string; code: string } {
 
 function WaveformCanvas({
   peaks,
+  highResPeaks,
+  waveformProgress = 100,
   sourceStart,
   sourceEnd,
   assetDuration,
@@ -150,6 +152,8 @@ function WaveformCanvas({
   viewWidth = 2400,
 }: {
   peaks: number[];
+  highResPeaks?: Float32Array;
+  waveformProgress?: number;
   sourceStart: number;
   sourceEnd: number;
   assetDuration: number;
@@ -181,7 +185,8 @@ function WaveformCanvas({
 
   useEffect(() => {
     const canvas = ref.current;
-    if (!canvas || sliceW < 4 || width < 4 || peaks.length === 0) return;
+    const hasData = (highResPeaks && highResPeaks.length > 0) || peaks.length > 0;
+    if (!canvas || sliceW < 4 || width < 4 || !hasData) return;
     const dpr = sliceW > 1800 ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(4, Math.floor(sliceW));
     const h = Math.max(12, Math.floor(height));
@@ -197,16 +202,46 @@ function WaveformCanvas({
     const mid = h / 2;
     const step = 2;
 
+    // Gentle normalization for highResPeaks (raw PCM 0..1) so quiet recordings stay readable
+    let peakGain = 1;
+    const useHighRes = Boolean(highResPeaks && highResPeaks.length > 0);
+    if (useHighRes && highResPeaks) {
+      const len = highResPeaks.length;
+      const stride = Math.max(1, Math.floor(len / 2000));
+      let maxVal = 0.01;
+      for (let i = 0; i < len; i += stride) {
+        if (highResPeaks[i] > maxVal) maxVal = highResPeaks[i];
+      }
+      peakGain = maxVal > 0.02 ? Math.min(3.5, 0.94 / maxVal) : 1;
+    }
+
+    const activeDataLen = useHighRes && highResPeaks ? highResPeaks.length : peaks.length;
+
     ctx.fillStyle = color;
     for (let x = 0; x < w; x += step) {
       const globalX = visStart + x;
-      const r = startRatio + (globalX / Math.max(1, width)) * (endRatio - startRatio);
-      const idx = Math.min(peaks.length - 1, Math.max(0, Math.floor(r * peaks.length)));
-      const amp = peaks[idx] ?? 0;
-      const barH = Math.max(1, amp * (h - 6));
+      const r0 = startRatio + (globalX / Math.max(1, width)) * (endRatio - startRatio);
+      const r1 = startRatio + ((globalX + step) / Math.max(1, width)) * (endRatio - startRatio);
+      const i0 = Math.min(activeDataLen - 1, Math.max(0, Math.floor(r0 * activeDataLen)));
+      const i1 = Math.min(activeDataLen - 1, Math.max(i0, Math.floor(r1 * activeDataLen)));
+
+      let amp = 0;
+      if (useHighRes && highResPeaks) {
+        // Max peak in the exact pixel column window so loud spikes are never skipped when zoomed out
+        const scanStride = Math.max(1, Math.floor((i1 - i0 + 1) / 24));
+        for (let i = i0; i <= i1; i += scanStride) {
+          if (highResPeaks[i] > amp) amp = highResPeaks[i];
+        }
+        amp = Math.min(1, amp * peakGain);
+      } else {
+        for (let i = i0; i <= i1; i++) {
+          if ((peaks[i] ?? 0) > amp) amp = peaks[i] ?? 0;
+        }
+      }
+      const barH = amp > 0.002 ? Math.max(1.2, amp * (h - 6)) : 0.7;
       ctx.fillRect(x, mid - barH / 2, 1.4, barH);
     }
-  }, [peaks, sourceStart, sourceEnd, assetDuration, width, height, color, visStart, sliceW]);
+  }, [peaks, highResPeaks, waveformProgress, sourceStart, sourceEnd, assetDuration, width, height, color, visStart, sliceW]);
 
   if (sliceW < 4) return null;
 
@@ -856,20 +891,38 @@ export function Timeline({
             {TRANSITION_LABELS[clip.transitionIn.type]}
           </div>
         )}
-        {!clip.audioDetached && asset && asset.kind !== 'image' && asset.peaks.length > 0 && (
-          <div className="absolute left-0 right-0 bottom-0 h-[16px] bg-black/45 border-t border-[#4ec9b6]/25 pointer-events-none overflow-hidden">
-            <WaveformCanvas
-              peaks={asset.peaks}
-              sourceStart={clip.sourceStart}
-              sourceEnd={clip.sourceEnd}
-              assetDuration={asset.duration}
-              width={widthPx}
-              height={16}
-              color={clip.audio.muted ? '#6b7280' : '#4ec9b6'}
-              clipLeftPx={clip.startTime * zoom}
-              viewLeft={scrollView.left}
-              viewWidth={scrollView.width}
-            />
+        {!clip.audioDetached && asset && asset.kind !== 'image' && (
+          <div className="absolute left-0 right-0 bottom-0 h-[16px] bg-black/50 border-t border-[#4ec9b6]/25 pointer-events-none overflow-hidden">
+            {asset.waveformStatus === 'analyzing' && (
+              <div
+                style={{ width: `${Math.max(2, asset.waveformProgress ?? 0)}%` }}
+                className="absolute inset-y-0 left-0 bg-[#4ec9b6]/12 transition-all duration-300"
+              />
+            )}
+            {(asset.streamingFeatures?.framePeak?.length || asset.peaks.length > 0) ? (
+              <WaveformCanvas
+                peaks={asset.peaks}
+                highResPeaks={asset.streamingFeatures?.framePeak}
+                waveformProgress={asset.waveformProgress}
+                sourceStart={clip.sourceStart}
+                sourceEnd={clip.sourceEnd}
+                assetDuration={asset.duration}
+                width={widthPx}
+                height={16}
+                color={clip.audio.muted ? '#6b7280' : '#4ec9b6'}
+                clipLeftPx={clip.startTime * zoom}
+                viewLeft={scrollView.left}
+                viewWidth={scrollView.width}
+              />
+            ) : (
+              <div className="h-full px-1.5 flex items-center text-[8.5px] font-mono text-[#7de0d2]/80 truncate">
+                {asset.waveformStatus === 'analyzing'
+                  ? `Extraction audio réelle ${asset.waveformProgress ?? 0}%`
+                  : asset.waveformStatus === 'unsupported'
+                    ? 'Forme d’onde indisponible (codec non supporté)'
+                    : ''}
+              </div>
+            )}
           </div>
         )}
         {!isLocked && (
@@ -912,25 +965,51 @@ export function Timeline({
               : 'border-[#2f8b7d] hover:border-[#4ec9b6]'
         } ${isSecondary ? 'bg-[#17282b]' : 'bg-[#132f2b]'}`}
       >
-        <WaveformCanvas
-          peaks={asset.peaks}
-          sourceStart={clip.sourceStart}
-          sourceEnd={clip.sourceEnd}
-          assetDuration={asset.duration}
-          width={widthPx}
-          height={40}
-          color={clip.audio.muted || st.muted ? '#4b5563' : isSecondary ? '#7dd3fc' : '#4ec9b6'}
-          clipLeftPx={clip.startTime * zoom}
-          viewLeft={scrollView.left}
-          viewWidth={scrollView.width}
-        />
+        {asset.waveformStatus === 'analyzing' && (
+          <div
+            style={{ width: `${Math.max(2, asset.waveformProgress ?? 0)}%` }}
+            className="absolute inset-y-0 left-0 bg-[#4ec9b6]/12 transition-all duration-300 pointer-events-none"
+          />
+        )}
+        {(asset.streamingFeatures?.framePeak?.length || asset.peaks.length > 0) ? (
+          <WaveformCanvas
+            peaks={asset.peaks}
+            highResPeaks={asset.streamingFeatures?.framePeak}
+            waveformProgress={asset.waveformProgress}
+            sourceStart={clip.sourceStart}
+            sourceEnd={clip.sourceEnd}
+            assetDuration={asset.duration}
+            width={widthPx}
+            height={40}
+            color={clip.audio.muted || st.muted ? '#4b5563' : isSecondary ? '#7dd3fc' : '#4ec9b6'}
+            clipLeftPx={clip.startTime * zoom}
+            viewLeft={scrollView.left}
+            viewWidth={scrollView.width}
+          />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center px-2 text-[9.5px] font-mono text-[#7de0d2]/85 pointer-events-none">
+            {asset.waveformStatus === 'analyzing'
+              ? `Extraction de la vraie onde audio… ${asset.waveformProgress ?? 0}%`
+              : asset.waveformStatus === 'unsupported'
+                ? 'Forme d’onde indisponible — cliquez droit > Silences'
+                : 'En attente d’analyse audio…'}
+          </div>
+        )}
         <div className="absolute top-0 left-0 right-0 px-1.5 py-0.5 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between gap-1 text-[9.5px] text-[#e6f7f4] pointer-events-none">
           <span className="truncate font-medium">
             {clip.groupId ? '● ' : ''}
             {clip.name}
           </span>
           <span className="flex items-center gap-1 shrink-0">
-            {asset.streamingAudio && (
+            {asset.streamingAudio && asset.waveformStatus === 'analyzing' && (
+              <span className="font-mono text-[8.5px] text-[#f2be63]">{asset.waveformProgress ?? 0}%</span>
+            )}
+            {asset.streamingAudio && asset.waveformStatus === 'ready' && (
+              <span className="font-mono text-[8.5px] text-[#54c4b6]" title="Vraie forme d’onde extraite en streaming">
+                Réel
+              </span>
+            )}
+            {asset.streamingAudio && asset.waveformStatus !== 'analyzing' && asset.waveformStatus !== 'ready' && (
               <span className="font-mono text-[8.5px] text-[#54c4b6]">Stream</span>
             )}
             <span className="font-mono text-[8.5px] text-[#b8e6df]">{dur.toFixed(1)}s</span>

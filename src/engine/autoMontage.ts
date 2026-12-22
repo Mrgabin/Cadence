@@ -209,28 +209,29 @@ export function runAutoMontageAnalysis(
   }
   acceptedPeaks.sort((a, b) => a.idx - b.idx);
 
-  // Expand each peak into [Début de l'action -> Pic -> Fin de l'action]
+  // Expand each peak into a complete narrative arc:
+  // [Début / Mise en place / Explication -> Action / Pic -> Fin / Réaction]
   const candidates: HighlightCandidate[] = acceptedPeaks.map((peak) => {
     const peakTime = times[peak.idx];
 
-    // Expand backwards to hysteresis low or max half-window
+    // Give generous backward lead-in so the editor catches the explanation / start of the event
     let startIdx = peak.idx;
-    const maxBack = Math.floor((weights.maxClipDuration * 0.52) / stepSec);
+    const maxBack = Math.floor((weights.maxClipDuration * 0.65) / stepSec);
     while (
       startIdx > 0 &&
       peak.idx - startIdx < maxBack &&
-      compositeCurve[startIdx - 1] > hysteresisLow
+      compositeCurve[startIdx - 1] > hysteresisLow * 0.85
     ) {
       startIdx--;
     }
 
-    // Expand forwards to hysteresis low or max half-window
+    // Give follow-through so the editor catches the outcome / reaction / end of the event
     let endIdx = peak.idx;
     const maxFwd = Math.floor((weights.maxClipDuration * 0.55) / stepSec);
     while (
       endIdx < n - 1 &&
       endIdx - peak.idx < maxFwd &&
-      compositeCurve[endIdx + 1] > hysteresisLow
+      compositeCurve[endIdx + 1] > hysteresisLow * 0.85
     ) {
       endIdx++;
     }
@@ -238,30 +239,36 @@ export function runAutoMontageAnalysis(
     let start = times[startIdx];
     let end = times[endIdx];
 
-    // Enforce minimum duration around the peak
+    // Enforce minimum duration around the peak (favoring lead-in context slightly)
     if (end - start < weights.minClipDuration) {
-      const pad = (weights.minClipDuration - (end - start)) / 2;
-      start = Math.max(0, start - pad);
-      end = Math.min(asset.duration, end + pad);
+      const pad = weights.minClipDuration - (end - start);
+      start = Math.max(0, start - pad * 0.6);
+      end = Math.min(asset.duration, end + pad * 0.4);
     }
 
-    // Snap boundaries gently to nearby transcript sentence edges (<= 1.4s)
+    // Snap boundaries gently to nearby transcript sentence edges (<= 2.5s) to preserve complete explanations
     const coveringCues = scoredCues.filter((c) => c.end > start && c.start < end);
     if (coveringCues.length > 0) {
       const firstCue = coveringCues[0];
       const lastCue = coveringCues[coveringCues.length - 1];
-      if (Math.abs(firstCue.start - start) <= 1.6 && end - firstCue.start <= weights.maxClipDuration + 1.5) {
-        start = Math.max(0, firstCue.start - 0.12);
+      if (Math.abs(firstCue.start - start) <= 2.5 && end - firstCue.start <= weights.maxClipDuration + 3) {
+        start = Math.max(0, firstCue.start - 0.15);
       }
-      if (Math.abs(lastCue.end - end) <= 1.6 && lastCue.end - start <= weights.maxClipDuration + 1.5) {
-        end = Math.min(asset.duration, lastCue.end + 0.16);
+      if (Math.abs(lastCue.end - end) <= 2.5 && lastCue.end - start <= weights.maxClipDuration + 3) {
+        end = Math.min(asset.duration, lastCue.end + 0.22);
       }
     }
 
-    // Snap start to nearby HSV cut if very close (<= 0.8s)
+    // Snap start/end gently to nearby HSV scene cuts for clean editorial framing
     for (const cut of visualData.cuts) {
-      if (Math.abs(cut.time - start) <= 0.8) {
+      if (Math.abs(cut.time - start) <= 1.2) {
         start = cut.time;
+        break;
+      }
+    }
+    for (const cut of visualData.cuts) {
+      if (cut.time > start + weights.minClipDuration && Math.abs(cut.time - end) <= 1.0) {
+        end = cut.time;
         break;
       }
     }
@@ -299,9 +306,23 @@ export function runAutoMontageAnalysis(
           )
         : 0;
 
+    // Classify editorial role deterministically
+    const role: HighlightCandidate['role'] =
+      start < 4
+        ? 'intro'
+        : breakdown.transcript >= 45 && breakdown.motion < 45
+          ? 'context'
+          : end >= asset.duration * 0.9 && asset.duration >= 30
+            ? 'outro'
+            : breakdown.motion >= 50 || breakdown.spectralFlux >= 50 || cutCount >= 2
+              ? 'action'
+              : 'reaction';
+
     // Build honest, deterministic explanation strings
     const reasons: string[] = [];
-    if (breakdown.audioEnergy >= 55) reasons.push('Pic d\'énergie audio');
+    if (role === 'context') reasons.push('Explication / contexte');
+    if (role === 'reaction') reasons.push('Fin de séquence / réaction');
+    if (breakdown.audioEnergy >= 55) reasons.push("Pic d'énergie audio");
     if (breakdown.spectralFlux >= 48) reasons.push('Fort flux spectral');
     if (hasVisual && breakdown.motion >= 52) reasons.push('Mouvement visuel intense');
     if (cutCount >= 1) reasons.push(`${cutCount} coupe${cutCount > 1 ? 's' : ''} visuelle${cutCount > 1 ? 's' : ''} HSV`);
@@ -311,7 +332,7 @@ export function runAutoMontageAnalysis(
     if (hookMatches.length > 0) {
       reasons.push(hookMatches.slice(0, 2).join(', '));
     }
-    if (reasons.length === 0) reasons.push('Maximum local combiné');
+    if (reasons.length === 0) reasons.push('Arc narratif combiné');
 
     const hookText = coveringCues.map((c) => c.text).join(' ').slice(0, 120);
 
@@ -328,19 +349,104 @@ export function runAutoMontageAnalysis(
       selected: true,
       wpm: avgWpm,
       cutCount,
+      role,
     };
   });
 
-  // Avoid overlapping final windows
+  // Merge closely spaced arcs (gap <= 3.5s) into one continuous event instead of chopping it up
   const mergedCandidates: HighlightCandidate[] = [];
   for (const cand of candidates) {
     const prev = mergedCandidates[mergedCandidates.length - 1];
-    if (prev && cand.start < prev.end - 0.3) {
+    const gap = prev ? cand.start - prev.end : Infinity;
+    const combinedDur = prev ? cand.end - prev.start : 0;
+    if (prev && gap <= 3.5 && combinedDur <= weights.maxClipDuration * 1.45) {
+      const strong = cand.totalScore >= prev.totalScore ? cand : prev;
+      mergedCandidates[mergedCandidates.length - 1] = {
+        ...strong,
+        start: prev.start,
+        end: Math.max(prev.end, cand.end),
+        duration: Math.round((Math.max(prev.end, cand.end) - prev.start) * 100) / 100,
+        cutCount: prev.cutCount + cand.cutCount,
+        reasons: Array.from(new Set([...prev.reasons, ...cand.reasons])).slice(0, 4),
+        hookText: prev.hookText || cand.hookText,
+        role: prev.role === 'intro' ? 'intro' : strong.role,
+      };
+    } else if (prev && cand.start < prev.end - 0.3) {
       if (cand.totalScore > prev.totalScore) {
         mergedCandidates[mergedCandidates.length - 1] = cand;
       }
     } else {
       mergedCandidates.push(cand);
+    }
+  }
+
+  // Always prepend an Intro/Hook segment when includeIntro is enabled and opening isn't covered yet
+  const shouldIncludeIntro = weights.includeIntro !== false;
+  if (
+    shouldIncludeIntro &&
+    asset.duration >= 12 &&
+    (mergedCandidates.length === 0 || mergedCandidates[0].start > 4)
+  ) {
+    const maxIntroEnd = Math.min(
+      14,
+      asset.duration * 0.2,
+      mergedCandidates[0] ? Math.max(4, mergedCandidates[0].start - 0.4) : 14
+    );
+    let introEnd = Math.max(3.5, maxIntroEnd);
+    const introCut = visualData.cuts.find((c) => c.time >= 3.2 && c.time <= maxIntroEnd);
+    if (introCut) introEnd = introCut.time;
+    const introCues = scoredCues.filter((c) => c.start < maxIntroEnd);
+    if (introCues.length > 0) {
+      const lastIntroCue = introCues[introCues.length - 1];
+      if (lastIntroCue.end >= 2.5 && lastIntroCue.end <= maxIntroEnd + 2) {
+        introEnd = Math.min(asset.duration, lastIntroCue.end + 0.15);
+      }
+    }
+    mergedCandidates.unshift({
+      id: createId('hl_intro'),
+      start: 0,
+      peakTime: Math.round(introEnd * 0.5 * 100) / 100,
+      end: Math.round(introEnd * 100) / 100,
+      duration: Math.round(introEnd * 100) / 100,
+      totalScore: 88,
+      breakdown: {
+        audioEnergy: 50,
+        spectralFlux: 40,
+        motion: 45,
+        cutDensity: introCut ? 60 : 20,
+        transcript: introCues.length > 0 ? 75 : 25,
+      },
+      reasons: ['Intro / mise en contexte d’ouverture'],
+      hookText: introCues.map((c) => c.text).join(' ').slice(0, 120),
+      selected: true,
+      wpm: 0,
+      cutCount: introCut ? 1 : 0,
+      role: 'intro',
+    });
+  }
+
+  // Assign selective editor-style transitions (mostly hard cuts, occasional transitions on chapter/action jumps)
+  let actionTransitionIdx = 0;
+  for (let i = 0; i < mergedCandidates.length; i++) {
+    const curr = mergedCandidates[i];
+    if (i === 0) {
+      curr.suggestedTransition = curr.role === 'intro' ? 'fade-black' : 'none';
+      continue;
+    }
+    const prev = mergedCandidates[i - 1];
+    const timeJump = Math.max(0, curr.start - prev.end);
+    if (curr.role === 'outro' || prev.role === 'intro') {
+      curr.suggestedTransition = 'crossfade';
+    } else if (timeJump >= 45) {
+      curr.suggestedTransition = 'fade-black';
+    } else if (curr.role === 'action' && actionTransitionIdx % 3 === 1) {
+      curr.suggestedTransition = actionTransitionIdx % 6 === 1 ? 'zoom-in' : 'slide-left';
+      actionTransitionIdx++;
+    } else if (timeJump >= 15) {
+      curr.suggestedTransition = 'crossfade';
+    } else {
+      if (curr.role === 'action') actionTransitionIdx++;
+      curr.suggestedTransition = 'none';
     }
   }
 

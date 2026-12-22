@@ -22,6 +22,8 @@ interface SilenceAnalyzerViewProps {
   onParamsChange: (params: SilenceParams) => void;
   onApplySilenceCut: (assetId: string, result: SilenceAnalysisResult) => void;
   onAttachAudioBuffer: (assetId: string, buffer: AudioBuffer, peaks: number[]) => void;
+  onStartStreamingAnalysis: (assetId: string) => void;
+  onCancelStreamingAnalysis: (assetId: string) => void;
   onOpenAutoMontageForAsset: (assetId: string) => void;
   onBackToEditor: () => void;
 }
@@ -55,6 +57,8 @@ export function SilenceAnalyzerView({
   onParamsChange,
   onApplySilenceCut,
   onAttachAudioBuffer,
+  onStartStreamingAnalysis,
+  onCancelStreamingAnalysis,
   onOpenAutoMontageForAsset,
   onBackToEditor,
 }: SilenceAnalyzerViewProps) {
@@ -87,34 +91,48 @@ export function SilenceAnalyzerView({
   const previewCtxRef = useRef<AudioContext | null>(null);
   const previewSourcesRef = useRef<AudioBufferSourceNode[]>([]);
 
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewRafRef = useRef<number>(0);
+
   const specCanvasRef = useRef<HTMLCanvasElement>(null);
   const rmsCanvasRef = useRef<HTMLCanvasElement>(null);
   const [draggingThreshold, setDraggingThreshold] = useState(false);
 
-  // Compute STFT spectrogram whenever asset or bandpass filter changes
+  // Compute STFT spectrogram from decoded AudioBuffer OR reuse compact real streamingFeatures directly!
   useEffect(() => {
-    if (!selectedAsset?.audioBuffer) {
-      setFeatures(null);
+    if (selectedAsset?.audioBuffer) {
+      setComputing(true);
+      const timer = setTimeout(() => {
+        const f = computeSpectralFeatures(
+          selectedAsset.id,
+          selectedAsset.audioBuffer!,
+          params.bandpassVoice
+        );
+        setFeatures(f);
+        setComputing(false);
+      }, 20);
+      return () => clearTimeout(timer);
+    }
+    if (selectedAsset?.streamingFeatures) {
+      setComputing(false);
+      setFeatures(selectedAsset.streamingFeatures);
       return;
     }
-    setComputing(true);
-    const timer = setTimeout(() => {
-      const f = computeSpectralFeatures(
-        selectedAsset.id,
-        selectedAsset.audioBuffer!,
-        params.bandpassVoice
-      );
-      setFeatures(f);
-      setComputing(false);
-    }, 20);
-    return () => clearTimeout(timer);
-  }, [selectedAsset, params.bandpassVoice]);
+    setComputing(false);
+    setFeatures(null);
+  }, [
+    selectedAsset?.id,
+    selectedAsset?.audioBuffer,
+    selectedAsset?.streamingFeatures,
+    selectedAsset?.waveformProgress,
+    params.bandpassVoice,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Instantaneous thresholding & margin dilation on cached STFT features
+  // Instantaneous thresholding & margin dilation on cached STFT/streaming features
   const analysis: SilenceAnalysisResult | null = useMemo(() => {
     if (!features) return null;
     return detectSilencesFromFeatures(features, params);
-  }, [features, params]);
+  }, [features, params, selectedAsset?.waveformProgress]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Draw real STFT Spectrogram canvas with red silence masks
   useEffect(() => {
@@ -134,7 +152,11 @@ export function SilenceAnalyzerView({
     for (let x = 0; x < width; x++) {
       const fIdx = Math.min(frames - 1, Math.floor((x / width) * frames));
       const col = analysis.spectrogram[fIdx];
-      const isSilent = analysis.finalActiveMask[fIdx] === 0;
+      const maskIdx = Math.min(
+        analysis.finalActiveMask.length - 1,
+        Math.floor((x / width) * analysis.finalActiveMask.length)
+      );
+      const isSilent = analysis.finalActiveMask[maskIdx] === 0;
 
       for (let y = 0; y < height; y++) {
         // Higher frequencies at top
@@ -279,6 +301,16 @@ export function SilenceAnalyzerView({
       }
     }
     previewSourcesRef.current = [];
+    if (previewRafRef.current) {
+      cancelAnimationFrame(previewRafRef.current);
+      previewRafRef.current = 0;
+    }
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.removeAttribute('src');
+      previewAudioRef.current.load();
+      previewAudioRef.current = null;
+    }
     setPreviewPlaying(false);
   };
 
@@ -289,7 +321,40 @@ export function SilenceAnalyzerView({
       stopPreview();
       return;
     }
-    if (!selectedAsset?.audioBuffer || !analysis || analysis.keepSegments.length === 0) return;
+    if (!selectedAsset || !analysis || analysis.keepSegments.length === 0) return;
+
+    // Native streaming audition for very long videos without decoded AudioBuffer
+    if (!selectedAsset.audioBuffer && selectedAsset.url) {
+      const el = new Audio(selectedAsset.url);
+      previewAudioRef.current = el;
+      const segs = analysis.keepSegments;
+      let segIdx = 0;
+      el.currentTime = segs[0].start;
+      setPreviewPlaying(true);
+      el.play().catch(() => setPreviewPlaying(false));
+
+      const step = () => {
+        if (!previewAudioRef.current) return;
+        const cur = segs[segIdx];
+        if (!cur) {
+          stopPreview();
+          return;
+        }
+        if (el.currentTime >= cur.end - 0.03) {
+          segIdx += 1;
+          if (segIdx >= segs.length) {
+            stopPreview();
+            return;
+          }
+          el.currentTime = segs[segIdx].start;
+        }
+        previewRafRef.current = requestAnimationFrame(step);
+      };
+      previewRafRef.current = requestAnimationFrame(step);
+      return;
+    }
+
+    if (!selectedAsset.audioBuffer) return;
 
     const AudioCtx =
       window.AudioContext ||
@@ -435,18 +500,56 @@ export function SilenceAnalyzerView({
           </div>
         )}
 
-        {selectedAsset && !selectedAsset.audioBuffer && (
+        {selectedAsset && !selectedAsset.audioBuffer && selectedAsset.waveformStatus === 'analyzing' && (
+          <div className="rounded-md bg-[#131d21] border border-[#285a54] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-3 text-[12.5px]">
+              <span className="text-[#dff6f2] font-medium">
+                Extraction streaming de la vraie forme d’onde &amp; des niveaux dBFS ({selectedAsset.waveformProgress ?? 0}%)
+              </span>
+              <button
+                type="button"
+                onClick={() => onCancelStreamingAnalysis(selectedAsset.id)}
+                className="px-2.5 py-1 rounded bg-[#1d242e] hover:bg-[#2a3342] border border-[#3a4659] text-[11px] text-[#cfd5e0] cursor-pointer"
+              >
+                Arrêter
+              </button>
+            </div>
+            <div className="h-1.5 rounded bg-[#0c1215] overflow-hidden">
+              <div
+                style={{ width: `${Math.max(2, selectedAsset.waveformProgress ?? 0)}%` }}
+                className="h-full bg-[#4ec9b6] transition-all duration-300"
+              />
+            </div>
+            <p className="text-[11.5px] text-[#98b4b0]">
+              Lecture directe des paquets audio sans charger les gigaoctets de vidéo en RAM. Le spectrogramme et la courbe RMS ci-dessous se remplissent en direct.
+            </p>
+          </div>
+        )}
+
+        {selectedAsset && !selectedAsset.audioBuffer && !selectedAsset.streamingFeatures && selectedAsset.waveformStatus !== 'analyzing' && (
           <div className="rounded-md bg-[#141820] border border-[#2e384b] p-5 space-y-4">
             <div className="space-y-1.5">
               <h2 className="text-[15px] font-semibold text-[#eef0f4]">
-                Audio non décodé en RAM ({formatTimecode(selectedAsset.duration)} · {formatBytes(selectedAsset.sizeBytes)})
+                Audio non encore extrait ({formatTimecode(selectedAsset.duration)} · {formatBytes(selectedAsset.sizeBytes)})
               </h2>
               <p className="text-[12.5px] text-[#9aa4b6] leading-relaxed">
-                Le navigateur lit bien le son de ce fichier en streaming dans la timeline, mais refuse de décoder tout le PCM en mémoire d’un seul bloc au-delà de <span className="font-mono text-[#dce0e8]">500 Mo / 45 min</span> (ou si le codec n’est pas décodable par <span className="font-mono text-[#dce0e8]">decodeAudioData</span>).
+                {selectedAsset.waveformError
+                  ? `Extraction streaming impossible : ${selectedAsset.waveformError}`
+                  : 'Cliquez ci-dessous pour lire uniquement la piste audio en streaming (WebCodecs, zéro AI, mémoire constante) afin d’obtenir la vraie forme d’onde et couper les blancs.'}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {selectedAsset.file && (
+                <button
+                  type="button"
+                  onClick={() => onStartStreamingAnalysis(selectedAsset.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#4ec9b6] hover:bg-[#62d6c4] text-[#0c1514] text-[12.5px] font-semibold cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Extraire la vraie forme d’onde (streaming)
+                </button>
+              )}
               {selectedAsset.kind === 'video' && (
                 <button
                   type="button"
@@ -595,11 +698,13 @@ export function SilenceAnalyzerView({
                   stopPreview();
                   onApplySilenceCut(selectedAsset!.id, analysis);
                 }}
-                disabled={analysis.keepSegments.length === 0}
+                disabled={analysis.keepSegments.length === 0 || Boolean(features?.isPartial)}
                 className="inline-flex items-center gap-2 px-5 py-2 rounded-md bg-[#e5a030] hover:bg-[#f0b144] text-[#111317] text-[13px] font-semibold cursor-pointer disabled:opacity-40"
               >
                 <Scissors className="w-4 h-4" />
-                Couper les {analysis.silenceCount} blancs et recoller sur la timeline
+                {features?.isPartial
+                  ? `Extraction en cours (${selectedAsset?.waveformProgress ?? 0}%)…`
+                  : `Couper les ${analysis.silenceCount} blancs et recoller sur la timeline`}
               </button>
             </div>
           </div>

@@ -608,10 +608,22 @@ export function MediaBin({
                           <>
                             <span aria-hidden="true">·</span>
                             <span
-                              title={asset.audioNote ?? 'Audio lu en streaming direct'}
-                              className="text-[#54c4b6]"
+                              title={asset.waveformError ?? asset.audioNote ?? 'Audio lu en streaming direct'}
+                              className={
+                                asset.waveformStatus === 'analyzing'
+                                  ? 'text-[#f2be63] font-mono tabular-nums'
+                                  : asset.waveformStatus === 'unsupported'
+                                    ? 'text-[#e08b8b]'
+                                    : 'text-[#54c4b6]'
+                              }
                             >
-                              Stream
+                              {asset.waveformStatus === 'analyzing'
+                                ? `Onde ${asset.waveformProgress ?? 0}%`
+                                : asset.waveformStatus === 'ready'
+                                  ? 'Onde réelle'
+                                  : asset.waveformStatus === 'unsupported'
+                                    ? 'Sans onde'
+                                    : 'Stream'}
                             </span>
                           </>
                         )}
