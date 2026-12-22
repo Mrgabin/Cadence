@@ -60,11 +60,12 @@ function normalizeCurve(arr: Float32Array): Float32Array {
 
 export function runAutoMontageAnalysis(
   asset: MediaAsset,
-  silenceData: SilenceAnalysisResult,
+  silenceData: SilenceAnalysisResult | null,
   visualData: VisualAnalysisResult,
   weights: AutoMontageWeights
 ): AutoMontageResult {
-  const stepSec = 0.2;
+  // Cap curve resolution to ~6000 bins so very long videos (e.g. 212 min) analyze instantly
+  const stepSec = Math.max(0.2, asset.duration / 6000);
   const n = Math.max(5, Math.ceil(asset.duration / stepSec));
   const times: number[] = new Array(n);
   const rawEnergy = new Float32Array(n);
@@ -79,23 +80,28 @@ export function runAutoMontageAnalysis(
     const t = i * stepSec;
     times[i] = t;
 
-    // 1. Audio RMS dBFS & Spectral Flux averaged inside [t, t+stepSec]
-    const f0 = Math.floor(t / silenceData.hopSec);
-    const f1 = Math.min(
-      silenceData.frameDb.length - 1,
-      Math.max(f0, Math.ceil((t + stepSec) / silenceData.hopSec))
-    );
-    let sumDb = 0;
-    let sumFlux = 0;
-    let cnt = 0;
-    for (let f = f0; f <= f1; f++) {
-      // Clamp floor at -58 dB so dead silence stays near 0
-      sumDb += Math.max(-58, silenceData.frameDb[f]);
-      sumFlux += silenceData.frameFlux[f];
-      cnt++;
+    // 1. Audio RMS dBFS & Spectral Flux averaged inside [t, t+stepSec] (when decoded PCM is available)
+    if (silenceData && silenceData.frameDb.length > 0) {
+      const f0 = Math.min(silenceData.frameDb.length - 1, Math.floor(t / silenceData.hopSec));
+      const f1 = Math.min(
+        silenceData.frameDb.length - 1,
+        Math.max(f0, Math.ceil((t + stepSec) / silenceData.hopSec))
+      );
+      let sumDb = 0;
+      let sumFlux = 0;
+      let cnt = 0;
+      for (let f = f0; f <= f1; f++) {
+        // Clamp floor at -58 dB so dead silence stays near 0
+        sumDb += Math.max(-58, silenceData.frameDb[f]);
+        sumFlux += silenceData.frameFlux[f];
+        cnt++;
+      }
+      rawEnergy[i] = cnt > 0 ? sumDb / cnt : -58;
+      rawFlux[i] = cnt > 0 ? sumFlux / cnt : 0;
+    } else {
+      rawEnergy[i] = -58;
+      rawFlux[i] = 0;
     }
-    rawEnergy[i] = cnt > 0 ? sumDb / cnt : -58;
-    rawFlux[i] = cnt > 0 ? sumFlux / cnt : 0;
 
     // 2. Visual motion energy interpolated from visual sample frames
     const vIdx = Math.min(
@@ -106,12 +112,13 @@ export function runAutoMontageAnalysis(
       (visualData.motionEnergy[vIdx] ?? 0) * 0.7 +
       (visualData.motionBurstRatio[vIdx] ?? 0) * 40 * 0.3;
 
-    // 3. Shot cut density in a +/- 2.5s window around t
+    // 3. Shot cut density in a window scaled softly with stepSec
+    const cutWindow = Math.max(2.5, stepSec * 4);
     let cutScore = 0;
     for (const cut of visualData.cuts) {
       const dist = Math.abs(cut.time - t);
-      if (dist <= 2.5) {
-        cutScore += 1 - dist / 2.5;
+      if (dist <= cutWindow) {
+        cutScore += 1 - dist / cutWindow;
       }
     }
     rawCutDensity[i] = cutScore;
@@ -136,11 +143,12 @@ export function runAutoMontageAnalysis(
   const cutDensityCurve = smoothCurve(normalizeCurve(rawCutDensity), 3);
   const transcriptCurve = smoothCurve(normalizeCurve(rawTranscript), 2);
 
-  // Normalize weights to sum = 1
+  // Normalize weights to sum = 1 across ACTUALLY available signals
+  const hasAudio = Boolean(silenceData && silenceData.frameDb.length > 0);
   const hasVisual = asset.kind === 'video' || asset.kind === 'demo';
   const hasTranscript = scoredCues.length > 0;
-  const wEnergy = weights.audioEnergy;
-  const wFlux = weights.spectralFlux;
+  const wEnergy = hasAudio ? weights.audioEnergy : 0;
+  const wFlux = hasAudio ? weights.spectralFlux : 0;
   const wMotion = hasVisual ? weights.motion : 0;
   const wCuts = hasVisual ? weights.cutDensity : 0;
   const wText = hasTranscript ? weights.transcript : 0;

@@ -145,6 +145,9 @@ function WaveformCanvas({
   width,
   height,
   color,
+  clipLeftPx = 0,
+  viewLeft = 0,
+  viewWidth = 2400,
 }: {
   peaks: number[];
   sourceStart: number;
@@ -153,14 +156,34 @@ function WaveformCanvas({
   width: number;
   height: number;
   color: string;
+  clipLeftPx?: number;
+  viewLeft?: number;
+  viewWidth?: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
 
+  // Only allocate a backing canvas for the visible horizontal slice so ultra-long clips
+  // (e.g. 212 min = 280,000+ px) NEVER hit the browser's 32,767px canvas limit / crash icon.
+  const overscan = 320;
+  const clipRightPx = clipLeftPx + width;
+  const visStart =
+    width <= 3200
+      ? 0
+      : Math.max(0, Math.floor(viewLeft - TRACK_HEADER_W - overscan - clipLeftPx));
+  const visEnd =
+    width <= 3200
+      ? width
+      : Math.min(width, Math.ceil(viewLeft + viewWidth + overscan - clipLeftPx));
+  const sliceW =
+    clipRightPx < viewLeft - TRACK_HEADER_W - overscan || clipLeftPx > viewLeft + viewWidth + overscan
+      ? 0
+      : Math.min(3200, Math.max(0, Math.floor(visEnd - visStart)));
+
   useEffect(() => {
     const canvas = ref.current;
-    if (!canvas || width < 4 || peaks.length === 0) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(4, Math.floor(width));
+    if (!canvas || sliceW < 4 || width < 4 || peaks.length === 0) return;
+    const dpr = sliceW > 1800 ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(4, Math.floor(sliceW));
     const h = Math.max(12, Math.floor(height));
     canvas.width = w * dpr;
     canvas.height = h * dpr;
@@ -176,18 +199,27 @@ function WaveformCanvas({
 
     ctx.fillStyle = color;
     for (let x = 0; x < w; x += step) {
-      const r = startRatio + (x / w) * (endRatio - startRatio);
+      const globalX = visStart + x;
+      const r = startRatio + (globalX / Math.max(1, width)) * (endRatio - startRatio);
       const idx = Math.min(peaks.length - 1, Math.max(0, Math.floor(r * peaks.length)));
       const amp = peaks[idx] ?? 0;
       const barH = Math.max(1, amp * (h - 6));
       ctx.fillRect(x, mid - barH / 2, 1.4, barH);
     }
-  }, [peaks, sourceStart, sourceEnd, assetDuration, width, height, color]);
+  }, [peaks, sourceStart, sourceEnd, assetDuration, width, height, color, visStart, sliceW]);
+
+  if (sliceW < 4) return null;
 
   return (
     <canvas
       ref={ref}
-      style={{ width: `${Math.max(4, width)}px`, height: `${height}px` }}
+      style={{
+        position: 'absolute',
+        left: `${visStart}px`,
+        top: 0,
+        width: `${sliceW}px`,
+        height: `${height}px`,
+      }}
       className="block pointer-events-none"
     />
   );
@@ -252,6 +284,10 @@ export function Timeline({
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [lasso, setLasso] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [dropPreview, setDropPreview] = useState<{ track: MediaTrackId | 'auto'; time: number } | null>(null);
+  const [scrollView, setScrollView] = useState<{ left: number; width: number }>({
+    left: 0,
+    width: 1600,
+  });
 
   const selectedSet = new Set(selectedClipIds);
   const timelineSpan = Math.max(30, totalDuration + Math.max(12, totalDuration * 0.1));
@@ -352,6 +388,35 @@ export function Timeline({
     };
     el.addEventListener('wheel', onNativeWheel, { passive: false });
     return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
+
+  // Track horizontal viewport window for virtualized WaveformCanvas rendering
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let raf = 0;
+    const updateView = () => {
+      raf = 0;
+      const left = el.scrollLeft;
+      const width = el.clientWidth || 1600;
+      setScrollView((prev) =>
+        Math.abs(prev.left - left) < 24 && Math.abs(prev.width - width) < 24
+          ? prev
+          : { left, width }
+      );
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(updateView);
+    };
+    updateView();
+    el.addEventListener('scroll', schedule, { passive: true });
+    const ro = new ResizeObserver(schedule);
+    ro.observe(el);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      el.removeEventListener('scroll', schedule);
+      ro.disconnect();
+    };
   }, []);
 
   // Close "+ Piste" popover on outside click
@@ -760,6 +825,9 @@ export function Timeline({
                   src={thumbs[tIdx]}
                   alt=""
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
                   className="flex-1 min-w-0 h-full object-cover"
                 />
               );
@@ -772,6 +840,11 @@ export function Timeline({
             {clip.name}
           </span>
           <span className="flex items-center gap-1 shrink-0">
+            {asset?.streamingAudio && !clip.audioDetached && (
+              <span className="font-mono text-[8.5px] text-[#54c4b6]" title="Audio lu en streaming direct">
+                Stream
+              </span>
+            )}
             {clip.audioDetached && (
               <VolumeX className="w-2.5 h-2.5 text-[#7de0d2]" aria-label="Audio détaché" />
             )}
@@ -793,6 +866,9 @@ export function Timeline({
               width={widthPx}
               height={16}
               color={clip.audio.muted ? '#6b7280' : '#4ec9b6'}
+              clipLeftPx={clip.startTime * zoom}
+              viewLeft={scrollView.left}
+              viewWidth={scrollView.width}
             />
           </div>
         )}
@@ -844,13 +920,21 @@ export function Timeline({
           width={widthPx}
           height={40}
           color={clip.audio.muted || st.muted ? '#4b5563' : isSecondary ? '#7dd3fc' : '#4ec9b6'}
+          clipLeftPx={clip.startTime * zoom}
+          viewLeft={scrollView.left}
+          viewWidth={scrollView.width}
         />
         <div className="absolute top-0 left-0 right-0 px-1.5 py-0.5 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between gap-1 text-[9.5px] text-[#e6f7f4] pointer-events-none">
           <span className="truncate font-medium">
             {clip.groupId ? '● ' : ''}
             {clip.name}
           </span>
-          <span className="font-mono text-[8.5px] text-[#b8e6df] shrink-0">{dur.toFixed(1)}s</span>
+          <span className="flex items-center gap-1 shrink-0">
+            {asset.streamingAudio && (
+              <span className="font-mono text-[8.5px] text-[#54c4b6]">Stream</span>
+            )}
+            <span className="font-mono text-[8.5px] text-[#b8e6df]">{dur.toFixed(1)}s</span>
+          </span>
         </div>
         {!st.locked && (
           <>

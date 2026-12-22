@@ -40,7 +40,7 @@ export function AutoMontageView({
   onBackToEditor,
 }: AutoMontageViewProps) {
   const usableAssets = useMemo(
-    () => assets.filter((a) => a.kind !== 'image' && Boolean(a.audioBuffer)),
+    () => assets.filter((a) => a.kind !== 'image'),
     [assets]
   );
 
@@ -71,33 +71,37 @@ export function AutoMontageView({
 
   const chartCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Run real audio STFT + real HSV/motion computer vision once per asset
+  // Run audio STFT (when decoded PCM fits in RAM) + real HSV/motion computer vision once per asset
   useEffect(() => {
-    if (!selectedAsset?.audioBuffer) {
+    if (!selectedAsset) {
       setVisualData(null);
       setAudioData(null);
       return;
     }
     let cancelled = false;
     setAnalyzing(true);
-    setProgress(10);
+    setProgress(8);
 
     const run = async () => {
-      const spectral = computeSpectralFeatures(
-        selectedAsset.id,
-        selectedAsset.audioBuffer!,
-        silenceParams.bandpassVoice
-      );
-      const silenceRes = detectSilencesFromFeatures(spectral, silenceParams);
+      let silenceRes: ReturnType<typeof detectSilencesFromFeatures> | null = null;
+      if (selectedAsset.audioBuffer) {
+        const spectral = computeSpectralFeatures(
+          selectedAsset.id,
+          selectedAsset.audioBuffer,
+          silenceParams.bandpassVoice
+        );
+        silenceRes = detectSilencesFromFeatures(spectral, silenceParams);
+      }
       if (cancelled) return;
       setAudioData(silenceRes);
-      setProgress(45);
+      setProgress(selectedAsset.audioBuffer ? 42 : 18);
 
       const visualRes = await analyzeVisualContent(
         selectedAsset,
         2.5,
         (pct) => {
-          if (!cancelled) setProgress(45 + Math.round(pct * 0.55));
+          const base = selectedAsset.audioBuffer ? 42 : 18;
+          if (!cancelled) setProgress(base + Math.round(pct * ((100 - base) / 100)));
         }
       );
       if (cancelled) return;
@@ -112,7 +116,8 @@ export function AutoMontageView({
   }, [selectedAsset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const result: AutoMontageResult | null = useMemo(() => {
-    if (!selectedAsset || !audioData || !visualData) return null;
+    if (!selectedAsset || !visualData) return null;
+    if (!audioData && selectedAsset.kind === 'audio') return null;
     return runAutoMontageAnalysis(selectedAsset, audioData, visualData, weights);
   }, [selectedAsset, audioData, visualData, weights]);
 
@@ -265,7 +270,11 @@ export function AutoMontageView({
         {analyzing && (
           <div className="rounded-md bg-[#141820] border border-[#252b37] p-5 space-y-2">
             <div className="flex justify-between text-[12.5px] text-[#dce0e8]">
-              <span>Extraction audio STFT &amp; analyse des plans HSV...</span>
+              <span>
+                {selectedAsset?.audioBuffer
+                  ? 'Extraction audio STFT & analyse des plans HSV...'
+                  : 'Analyse visuelle des plans HSV & du mouvement (mode streaming)...'}
+              </span>
               <span className="font-mono">{progress}%</span>
             </div>
             <div className="h-1.5 bg-[#232936] rounded overflow-hidden">
@@ -274,6 +283,15 @@ export function AutoMontageView({
                 style={{ width: `${progress}%` }}
               />
             </div>
+          </div>
+        )}
+
+        {selectedAsset && !selectedAsset.audioBuffer && !analyzing && (
+          <div className="rounded-md bg-[#151a22] border border-[#2f3b4d] px-4 py-2.5 text-[12px] text-[#b9c6d8] leading-relaxed">
+            <strong className="text-[#54c4b6]">Mode vidéo longue / streaming actif :</strong>{' '}
+            {selectedAsset.kind === 'audio'
+              ? 'Cet audio est trop long pour être décodé en RAM dans le navigateur : l’auto-montage nécessite une piste audio décodée (≤ 500 Mo / 45 min).'
+              : 'L’audio n’est pas décodé entièrement en RAM (> 500 Mo / 45 min ou codec non décodable). La détection s’appuie sur le mouvement visuel, les coupes HSV (jusqu’à 240 échantillons répartis sur toute la vidéo) et votre transcription si importée.'}
           </div>
         )}
 

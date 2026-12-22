@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Pause, Play, RotateCcw, Scissors } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Pause, Play, RotateCcw, Scissors, Upload, Wand2 } from 'lucide-react';
 import type {
   MediaAsset,
   SilenceAnalysisResult,
@@ -8,10 +8,12 @@ import type {
 import { DEFAULT_SILENCE_PARAMS } from '../types/editor';
 import {
   computeSpectralFeatures,
+  decodeAudioFromFile,
   detectSilencesFromFeatures,
+  extractWaveformPeaks,
   type SpectralFeaturesCache,
 } from '../engine/audioDsp';
-import { formatTimecode } from '../utils/time';
+import { formatBytes, formatTimecode } from '../utils/time';
 
 interface SilenceAnalyzerViewProps {
   assets: MediaAsset[];
@@ -19,6 +21,8 @@ interface SilenceAnalyzerViewProps {
   params: SilenceParams;
   onParamsChange: (params: SilenceParams) => void;
   onApplySilenceCut: (assetId: string, result: SilenceAnalysisResult) => void;
+  onAttachAudioBuffer: (assetId: string, buffer: AudioBuffer, peaks: number[]) => void;
+  onOpenAutoMontageForAsset: (assetId: string) => void;
   onBackToEditor: () => void;
 }
 
@@ -50,12 +54,18 @@ export function SilenceAnalyzerView({
   params,
   onParamsChange,
   onApplySilenceCut,
+  onAttachAudioBuffer,
+  onOpenAutoMontageForAsset,
   onBackToEditor,
 }: SilenceAnalyzerViewProps) {
   const audioAssets = useMemo(
-    () => assets.filter((a) => a.kind !== 'image' && Boolean(a.audioBuffer)),
+    () => assets.filter((a) => a.kind !== 'image'),
     [assets]
   );
+  const attachInputRef = useRef<HTMLInputElement>(null);
+  const [attachingAudio, setAttachingAudio] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
 
   const [selectedAssetId, setSelectedAssetId] = useState<string>(
     initialAssetId && audioAssets.some((a) => a.id === initialAssetId)
@@ -422,6 +432,95 @@ export function SilenceAnalyzerView({
         {!selectedAsset && (
           <div className="rounded-md bg-[#141820] border border-[#252b37] p-8 text-center text-[13px] text-[#8e98aa]">
             Importez une vidéo ou une piste audio pour lancer l’analyse spectrale.
+          </div>
+        )}
+
+        {selectedAsset && !selectedAsset.audioBuffer && (
+          <div className="rounded-md bg-[#141820] border border-[#2e384b] p-5 space-y-4">
+            <div className="space-y-1.5">
+              <h2 className="text-[15px] font-semibold text-[#eef0f4]">
+                Audio non décodé en RAM ({formatTimecode(selectedAsset.duration)} · {formatBytes(selectedAsset.sizeBytes)})
+              </h2>
+              <p className="text-[12.5px] text-[#9aa4b6] leading-relaxed">
+                Le navigateur lit bien le son de ce fichier en streaming dans la timeline, mais refuse de décoder tout le PCM en mémoire d’un seul bloc au-delà de <span className="font-mono text-[#dce0e8]">500 Mo / 45 min</span> (ou si le codec n’est pas décodable par <span className="font-mono text-[#dce0e8]">decodeAudioData</span>).
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {selectedAsset.kind === 'video' && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAutoMontageForAsset(selectedAsset.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#e5a030] hover:bg-[#f0b144] text-[#111317] text-[12.5px] font-semibold cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  Ouvrir dans Auto-montage (mode visuel)
+                </button>
+              )}
+
+              <input
+                ref={attachInputRef}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file || !selectedAsset) return;
+                  setAttachError(null);
+                  setAttachingAudio(true);
+                  try {
+                    const buf = await decodeAudioFromFile(file);
+                    if (!buf) {
+                      setAttachError('Ce fichier audio dépasse la limite mémoire du navigateur (500 Mo / 45 min) ou son codec n’est pas supporté.');
+                    } else {
+                      const peaks = extractWaveformPeaks(buf, selectedAsset.peaks.length || 720);
+                      onAttachAudioBuffer(selectedAsset.id, buf, peaks);
+                    }
+                  } finally {
+                    setAttachingAudio(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={attachingAudio}
+                onClick={() => attachInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#1d232f] hover:bg-[#273041] border border-[#343e52] text-[12.5px] text-[#e6e9ef] cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#54c4b6]" />
+                {attachingAudio ? 'Décodage…' : 'Importer une piste audio (≤ 500 Mo / 45 min)'}
+              </button>
+            </div>
+
+            {attachError && (
+              <p className="text-[12px] text-[#f2a2a2]">{attachError}</p>
+            )}
+
+            <div className="pt-3 border-t border-[#232936] space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="text-[#cbd5e1] font-medium">
+                  Solution rapide pour les fichiers de 212 min (FFmpeg local, sans IA ni limite RAM)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cmd = `ffmpeg -i "${selectedAsset.name}" -af "silencedetect=noise=${params.thresholdDb}dB:d=${params.minSilenceDuration.toFixed(2)}" -f null -`;
+                    navigator.clipboard?.writeText(cmd).then(() => {
+                      setCopiedCmd(true);
+                      window.setTimeout(() => setCopiedCmd(false), 2000);
+                    }).catch(() => undefined);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1d232f] hover:bg-[#283142] border border-[#343e52] text-[11px] text-[#dce0e8] cursor-pointer"
+                >
+                  {copiedCmd ? <Check className="w-3 h-3 text-[#54c4b6]" /> : <Copy className="w-3 h-3" />}
+                  {copiedCmd ? 'Copié' : 'Copier'}
+                </button>
+              </div>
+              <pre className="p-2.5 rounded bg-[#0c0e12] border border-[#232833] text-[11px] font-mono text-[#7de0d2] overflow-x-auto">
+                {`ffmpeg -i "${selectedAsset.name}" -af "silencedetect=noise=${params.thresholdDb}dB:d=${params.minSilenceDuration.toFixed(2)}" -f null -`}
+              </pre>
+            </div>
           </div>
         )}
 

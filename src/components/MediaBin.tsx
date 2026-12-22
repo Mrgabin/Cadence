@@ -1071,7 +1071,7 @@ export function MediaBin({
                     )}
                     {selectedAssetStreaming && (
                       <p className="text-[10px] text-[#e5a030]/90 leading-snug">
-                        Média long en streaming (&gt; 25 min / 250 Mo) : non décodé en RAM pour éviter de saturer le navigateur.
+                        Média long en streaming (&gt; 45 min / 500 Mo) : non décodé en RAM pour éviter de saturer le navigateur.
                       </p>
                     )}
                     {selectedAssetEnhanced && !enhancing && (

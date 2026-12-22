@@ -491,8 +491,8 @@ export function detectSilencesFromFeatures(
   };
 }
 
-export const MAX_DECODE_AUDIO_BYTES = 250 * 1024 * 1024; // 250 MB
-export const MAX_DECODE_AUDIO_DURATION_SEC = 25 * 60; // 25 minutes
+export const MAX_DECODE_AUDIO_BYTES = 500 * 1024 * 1024; // 500 MB
+export const MAX_DECODE_AUDIO_DURATION_SEC = 45 * 60; // 45 minutes
 
 /**
  * Decodes an uploaded video/audio File into a Web Audio AudioBuffer.

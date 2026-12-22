@@ -1041,7 +1041,7 @@ export default function App() {
     if (!asset?.audioBuffer) {
       showToast(
         asset?.streamingAudio
-          ? 'Normalisation LUFS non disponible sur un média long en streaming (> 25 min / 250 Mo).'
+          ? 'Normalisation LUFS non disponible sur un média long en streaming (> 45 min / 500 Mo).'
           : 'Aucune piste audio décodée à normaliser.'
       );
       return;
@@ -1075,7 +1075,7 @@ export default function App() {
     if (!asset?.audioBuffer) {
       showToast(
         asset?.streamingAudio
-          ? 'Le nettoyage DSP (Wiener + Mid-Side) nécessite un média décodé en RAM (≤ 25 min et ≤ 250 Mo).'
+          ? 'Le nettoyage DSP (Wiener + Mid-Side) nécessite un média décodé en RAM (≤ 45 min et ≤ 500 Mo).'
           : 'Aucune piste audio décodée sur ce plan.'
       );
       return;
@@ -1178,7 +1178,7 @@ export default function App() {
     if (!asset || asset.kind === 'image' || !asset.audioBuffer) {
       showToast(
         asset?.streamingAudio
-          ? 'Cette vidéo longue est lue en streaming direct : le détachement audio nécessite un fichier de moins de 25 min / 250 Mo.'
+          ? 'Cette vidéo longue est lue en streaming direct : le détachement audio nécessite un fichier de moins de 45 min / 500 Mo.'
           : 'Cette vidéo ne contient aucune piste audio à détacher.'
       );
       return;
@@ -1604,7 +1604,7 @@ export default function App() {
         const hasStreamed = clips.some((c) => Boolean(assetMap.get(c.assetId)?.streamingAudio));
         throw new Error(
           hasStreamed
-            ? 'Les vidéos très longues (> 25 min / 250 Mo) sont lues en streaming sans décodage complet en RAM. Utilisez l’onglet Dictée synchronisée ou importez un fichier .SRT.'
+            ? 'Les vidéos très longues (> 45 min / 500 Mo) sont lues en streaming sans décodage complet en RAM. Utilisez l’onglet Dictée synchronisée ou importez un fichier .SRT.'
             : 'Aucun média audio ou vidéo avec son n’est présent sur la timeline.'
         );
       }
@@ -1615,7 +1615,7 @@ export default function App() {
       if (!asset?.audioBuffer) {
         throw new Error(
           asset?.streamingAudio
-            ? 'Vidéo longue en streaming direct (> 25 min / 250 Mo) : impossible de charger toute la piste audio en mémoire pour l’analyser. Utilisez la Dictée synchronisée ou importez un .SRT.'
+            ? 'Vidéo longue en streaming direct (> 45 min / 500 Mo) : impossible de charger toute la piste audio en mémoire pour l’analyser. Utilisez la Dictée synchronisée ou importez un .SRT.'
             : 'Le média sélectionné ne contient aucune piste audio décodable.'
         );
       }
@@ -2099,7 +2099,7 @@ export default function App() {
             onTrimClip={handleTrimClip}
             onOpenClipContextMenu={openClipContextMenu}
             onOpenQuickSilence={() => {
-              const targetId = selectedClip?.assetId ?? assets.find((a) => a.audioBuffer)?.id ?? null;
+              const targetId = selectedClip?.assetId ?? assets.find((a) => a.kind !== 'image')?.id ?? null;
               if (!targetId) {
                 showToast('Importez d’abord une vidéo ou une piste audio.');
                 return;
@@ -2108,7 +2108,7 @@ export default function App() {
               setActiveView('silences');
             }}
             onOpenAutoMontage={() => {
-              const targetId = selectedClip?.assetId ?? assets.find((a) => a.audioBuffer)?.id ?? null;
+              const targetId = selectedClip?.assetId ?? assets.find((a) => a.kind !== 'image')?.id ?? null;
               if (!targetId) {
                 showToast('Importez d’abord une vidéo.');
                 return;
@@ -2128,6 +2128,20 @@ export default function App() {
           params={silenceParams}
           onParamsChange={setSilenceParams}
           onApplySilenceCut={(assetId, res) => applySilenceResultToTimeline(assetId, res)}
+          onAttachAudioBuffer={(assetId, buffer, peaks) => {
+            setAssets((prev) =>
+              prev.map((a) =>
+                a.id === assetId
+                  ? { ...a, audioBuffer: buffer, streamingAudio: false, peaks, audioNote: undefined }
+                  : a
+              )
+            );
+            showToast('Piste audio décodée et attachée pour l’analyse STFT.');
+          }}
+          onOpenAutoMontageForAsset={(id) => {
+            setAutoTargetAssetId(id);
+            setActiveView('automontage');
+          }}
           onBackToEditor={() => setActiveView('editor')}
         />
       )}
