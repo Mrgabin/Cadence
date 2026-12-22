@@ -26,6 +26,7 @@ import type {
   AudioSettings,
   AudioVisualizerMode,
   CaptionStylePreset,
+  ClipAnimType,
   ClipTransition,
   LeftTab,
   LutPresetId,
@@ -34,7 +35,7 @@ import type {
   TransitionType,
   VideoEffects,
 } from '../types/editor';
-import { CAPTION_STYLE_LABELS, LUT_LABELS, TRANSITION_LABELS } from '../types/editor';
+import { ANIM_LABELS, CAPTION_STYLE_LABELS, LUT_LABELS, TRANSITION_LABELS } from '../types/editor';
 import type { EnhancerStrength } from '../engine/audioEnhancer';
 import { formatBytes, formatShortTime, formatSrtTime, gainToDb } from '../utils/time';
 
@@ -117,12 +118,12 @@ interface MediaBinProps {
   onImportTranscriptText: (assetId: string, rawText: string) => void;
 }
 
-const TABS: Array<{ id: LeftTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'media', label: 'Médias', icon: Film },
-  { id: 'effects', label: 'Effets', icon: SlidersHorizontal },
-  { id: 'transitions', label: 'Transit.', icon: Waves },
-  { id: 'audio', label: 'Son', icon: Music },
-  { id: 'text', label: 'Texte', icon: Type },
+const TABS: Array<{ id: LeftTab; label: string; title: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'media', label: 'Médias', title: 'Bibliothèque de médias', icon: Film },
+  { id: 'effects', label: 'Image', title: 'Image : effets rapides et LUTs', icon: SlidersHorizontal },
+  { id: 'audio', label: 'Son', title: 'Son : normalisation, nettoyage et mixage', icon: Music },
+  { id: 'transitions', label: 'Anim.', title: 'Animations et transitions', icon: Waves },
+  { id: 'text', label: 'Texte', title: 'Sous-titres et titres', icon: Type },
 ];
 
 const EFFECT_PRESETS: Array<{
@@ -197,6 +198,9 @@ export function MediaBin({
   const transcribeAbortRef = useRef<AbortController | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [transDur, setTransDur] = useState(0.5);
+  const [imageSubTab, setImageSubTab] = useState<'presets' | 'luts'>('presets');
+  const [audioSubTab, setAudioSubTab] = useState<'normalize' | 'mix'>('normalize');
+  const [animSubTab, setAnimSubTab] = useState<'transitions' | 'animations'>('transitions');
   const [textSubTab, setTextSubTab] = useState<'captions' | 'titles'>('captions');
   const [newText, setNewText] = useState('Titre principal');
   const [newFontSize, setNewFontSize] = useState(44);
@@ -435,6 +439,7 @@ export function MediaBin({
             <button
               key={tab.id}
               type="button"
+              title={tab.title}
               onClick={() => onTabChange(tab.id)}
               className={`py-2.5 flex flex-col items-center gap-1 text-[10.5px] font-medium transition-colors cursor-pointer border-b-2 ${
                 active
@@ -695,12 +700,37 @@ export function MediaBin({
         )}
 
         {activeTab === 'effects' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] text-[#9aa4b6] truncate">
-                {selectedClip ? selectedClip.name : 'Sélectionnez un clip'}
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#0e1116] border border-[#242a36]">
+              <button
+                type="button"
+                onClick={() => setImageSubTab('presets')}
+                className={`py-1.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                  imageSubTab === 'presets'
+                    ? 'bg-[#232936] text-[#eef0f4]'
+                    : 'text-[#848ea2] hover:text-[#dce0e8]'
+                }`}
+              >
+                Effets rapides
+              </button>
+              <button
+                type="button"
+                onClick={() => setImageSubTab('luts')}
+                className={`py-1.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                  imageSubTab === 'luts'
+                    ? 'bg-[#232936] text-[#eef0f4]'
+                    : 'text-[#848ea2] hover:text-[#dce0e8]'
+                }`}
+              >
+                LUTs couleur
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] text-[#9aa4b6] truncate">
+                {selectedClip ? selectedClip.name : 'Sélectionnez un plan vidéo ou photo'}
               </span>
-              {selectedClip && (
+              {selectedClip && !selectedClip.track.startsWith('audio') && (
                 <button
                   type="button"
                   onClick={onResetEffects}
@@ -711,30 +741,27 @@ export function MediaBin({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {EFFECT_PRESETS.map((preset) => (
-                <button
-                  key={preset.name}
-                  type="button"
-                  disabled={!selectedClip || selectedClip.track.startsWith('audio')}
-                  onClick={() => onApplyEffectPreset(preset.patch)}
-                  className="p-2 rounded-md bg-[#181c24] border border-[#262c38] hover:border-[#e5a030]/60 text-left transition-colors cursor-pointer disabled:opacity-40"
-                >
-                  <div className="text-[11.5px] font-medium text-[#e6e9ef] leading-tight">
-                    {preset.name}
-                  </div>
-                  <div className="text-[10px] text-[#7f899d] mt-0.5 leading-tight">
-                    {preset.desc}
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="pt-2 border-t border-[#232833] space-y-2">
-              <div className="text-[12px] font-medium text-[#cfd5e0]">
-                LUTs cinéma intégrées
+            {imageSubTab === 'presets' ? (
+              <div className="grid grid-cols-2 gap-2">
+                {EFFECT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    disabled={!selectedClip || selectedClip.track.startsWith('audio')}
+                    onClick={() => onApplyEffectPreset(preset.patch)}
+                    className="p-2 rounded-md bg-[#181c24] border border-[#262c38] hover:border-[#e5a030]/60 text-left transition-colors cursor-pointer disabled:opacity-40"
+                  >
+                    <div className="text-[11.5px] font-medium text-[#e6e9ef] leading-tight">
+                      {preset.name}
+                    </div>
+                    <div className="text-[10px] text-[#7f899d] mt-0.5 leading-tight">
+                      {preset.desc}
+                    </div>
+                  </button>
+                ))}
               </div>
-              <div className="grid grid-cols-1 gap-1.5">
+            ) : (
+              <div className="space-y-1.5">
                 {(Object.keys(LUT_LABELS) as LutPresetId[]).map((lut) => {
                   const active = selectedClip?.effects.grade.lut === lut;
                   return (
@@ -743,7 +770,7 @@ export function MediaBin({
                       type="button"
                       disabled={!selectedClip || selectedClip.track.startsWith('audio')}
                       onClick={() => onApplyLut(lut)}
-                      className={`px-2.5 py-1.5 rounded border text-left text-[12px] cursor-pointer disabled:opacity-40 ${
+                      className={`w-full px-2.5 py-2 rounded border text-left text-[12px] cursor-pointer disabled:opacity-40 ${
                         active
                           ? 'bg-[#e5a030]/14 border-[#e5a030] text-[#f2be63]'
                           : 'bg-[#181c24] border-[#262c38] hover:border-[#3d465a] text-[#dce0e8]'
@@ -754,90 +781,325 @@ export function MediaBin({
                   );
                 })}
               </div>
-            </div>
+            )}
           </div>
         )}
 
         {activeTab === 'transitions' && (
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="text-[#9aa4b6]">Durée d’entrée</span>
-                <span className="font-mono text-[#eef0f4]">{transDur.toFixed(1)} s</span>
-              </div>
-              <input
-                type="range"
-                min={0.1}
-                max={2.0}
-                step={0.1}
-                value={transDur}
-                onChange={(e) => setTransDur(Number(e.target.value))}
-                className="w-full studio-slider"
-              />
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#0e1116] border border-[#242a36]">
+              <button
+                type="button"
+                onClick={() => setAnimSubTab('transitions')}
+                className={`py-1.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                  animSubTab === 'transitions'
+                    ? 'bg-[#232936] text-[#eef0f4]'
+                    : 'text-[#848ea2] hover:text-[#dce0e8]'
+                }`}
+              >
+                Transitions
+              </button>
+              <button
+                type="button"
+                onClick={() => setAnimSubTab('animations')}
+                className={`py-1.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                  animSubTab === 'animations'
+                    ? 'bg-[#232936] text-[#eef0f4]'
+                    : 'text-[#848ea2] hover:text-[#dce0e8]'
+                }`}
+              >
+                Animations
+              </button>
             </div>
 
-            <div className="space-y-1.5">
-              {TRANSITION_LIST.map((t) => {
-                const isActive = selectedClip?.transitionIn.type === t.type;
-                return (
-                  <button
-                    key={t.type}
-                    type="button"
-                    disabled={!selectedClip || selectedClip.track.startsWith('audio')}
-                    onClick={() =>
-                      onApplyTransition({
-                        type: t.type,
-                        duration: t.type === 'none' ? 0 : transDur,
-                      })
-                    }
-                    className={`w-full px-3 py-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-40 ${
-                      isActive
-                        ? 'bg-[#e5a030]/12 border-[#e5a030] text-[#eef0f4]'
-                        : 'bg-[#181c24] border-[#262c38] hover:border-[#3d465a] text-[#dce0e8]'
-                    }`}
-                  >
-                    <div className="text-[12.5px] font-medium">
-                      {TRANSITION_LABELS[t.type]}
+            {animSubTab === 'transitions' ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="text-[#9aa4b6]">Durée d’entrée</span>
+                    <span className="font-mono text-[#eef0f4]">{transDur.toFixed(1)} s</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={2.0}
+                    step={0.1}
+                    value={transDur}
+                    onChange={(e) => setTransDur(Number(e.target.value))}
+                    className="w-full studio-slider"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  {TRANSITION_LIST.map((t) => {
+                    const isActive = selectedClip?.transitionIn.type === t.type;
+                    return (
+                      <button
+                        key={t.type}
+                        type="button"
+                        disabled={!selectedClip || selectedClip.track.startsWith('audio')}
+                        onClick={() =>
+                          onApplyTransition({
+                            type: t.type,
+                            duration: t.type === 'none' ? 0 : transDur,
+                          })
+                        }
+                        className={`w-full px-3 py-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-40 ${
+                          isActive
+                            ? 'bg-[#e5a030]/12 border-[#e5a030] text-[#eef0f4]'
+                            : 'bg-[#181c24] border-[#262c38] hover:border-[#3d465a] text-[#dce0e8]'
+                        }`}
+                      >
+                        <div className="text-[12.5px] font-medium">
+                          {TRANSITION_LABELS[t.type]}
+                        </div>
+                        <div className="text-[11px] text-[#808a9e]">{t.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {!selectedClip || selectedClip.track.startsWith('audio') ? (
+                  <p className="text-[12px] text-[#808a9e]">
+                    Sélectionnez un plan vidéo ou photo pour appliquer une animation d’entrée, de sortie ou continue.
+                  </p>
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="text-[#9aa4b6]">Durée d’animation</span>
+                        <span className="font-mono text-[#eef0f4]">
+                          {selectedClip.effects.animDuration.toFixed(1)} s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={2.0}
+                        step={0.1}
+                        value={selectedClip.effects.animDuration}
+                        onChange={(e) =>
+                          onApplyEffectPreset({ animDuration: Number(e.target.value) })
+                        }
+                        className="w-full studio-slider"
+                      />
                     </div>
-                    <div className="text-[11px] text-[#808a9e]">{t.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
+
+                    {(
+                      [
+                        { field: 'animIn' as const, label: 'Animation d’entrée', current: selectedClip.effects.animIn },
+                        { field: 'animOut' as const, label: 'Animation de sortie', current: selectedClip.effects.animOut },
+                        { field: 'animCombo' as const, label: 'Mouvement continu', current: selectedClip.effects.animCombo },
+                      ]
+                    ).map((grp) => (
+                      <div key={grp.field} className="space-y-1.5 pt-2 border-t border-[#232833]">
+                        <div className="text-[11.5px] font-medium text-[#cfd5e0]">
+                          {grp.label}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(Object.keys(ANIM_LABELS) as ClipAnimType[]).map((anim) => {
+                            const active = grp.current === anim;
+                            return (
+                              <button
+                                key={anim}
+                                type="button"
+                                onClick={() => onApplyEffectPreset({ [grp.field]: anim })}
+                                className={`px-2 py-1.5 rounded border text-left text-[11px] cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[#e5a030]/14 border-[#e5a030] text-[#f2be63]'
+                                    : 'bg-[#181c24] border-[#262c38] hover:border-[#3d465a] text-[#dce0e8]'
+                                }`}
+                              >
+                                {ANIM_LABELS[anim]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === 'audio' && (
           <div className="space-y-3.5">
-            {/* Global Audio Visualizer Overlay */}
-            <div className="space-y-1.5 pb-3 border-b border-[#232833]">
-              <div className="text-[12px] font-medium text-[#cfd5e0]">
-                Visualiseur audio sur la vidéo
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {(['none', 'bars', 'waveform', 'circle'] as AudioVisualizerMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onVisualizerModeChange(m)}
-                    className={`py-1 rounded text-[10.5px] border cursor-pointer ${
-                      visualizerMode === m
-                        ? 'bg-[#e5a030]/15 border-[#e5a030] text-[#f2be63]'
-                        : 'bg-[#181c24] border-[#262c38] text-[#8e98aa]'
-                    }`}
-                  >
-                    {m === 'none' ? 'Off' : m === 'bars' ? 'Barres' : m === 'waveform' ? 'Onde' : 'Cercle'}
-                  </button>
-                ))}
-              </div>
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#0e1116] border border-[#242a36]">
+              <button
+                type="button"
+                onClick={() => setAudioSubTab('normalize')}
+                className={`py-1.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                  audioSubTab === 'normalize'
+                    ? 'bg-[#232936] text-[#eef0f4]'
+                    : 'text-[#848ea2] hover:text-[#dce0e8]'
+                }`}
+              >
+                Normaliser
+              </button>
+              <button
+                type="button"
+                onClick={() => setAudioSubTab('mix')}
+                className={`py-1.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                  audioSubTab === 'mix'
+                    ? 'bg-[#232936] text-[#eef0f4]'
+                    : 'text-[#848ea2] hover:text-[#dce0e8]'
+                }`}
+              >
+                Mixage &amp; EQ
+              </button>
             </div>
 
             {!selectedClip ? (
               <p className="text-[12px] text-[#808a9e]">
-                Sélectionnez un clip pour régler son gain, EQ, ducking, inversion et synchro audio.
+                Sélectionnez un plan sur la timeline pour normaliser, nettoyer ou mixer son audio.
               </p>
+            ) : audioSubTab === 'normalize' ? (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={onNormalizeAudio}
+                  disabled={selectedAssetStreaming}
+                  className="w-full py-2 px-3 rounded-md bg-[#e5a030] hover:bg-[#f0b144] text-[#111317] font-semibold text-[12px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                >
+                  Normaliser le volume (-16 LUFS)
+                </button>
+
+                <div className="space-y-1.5 rounded-md bg-[#12161e] border border-[#262d3b] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-medium text-[#e4e7ee]">
+                      Nettoyage voix &amp; actions (DSP)
+                    </span>
+                    <span className="text-[10px] font-mono text-[#54c4b6]">
+                      Sans IA
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-[#7e889b] leading-snug">
+                    Réduit la musique de fond et les bruits gênants tout en gardant la voix et les actions nettes (-16 LUFS).
+                  </p>
+                  <div className="grid grid-cols-3 gap-1 pt-0.5">
+                    {(
+                      [
+                        { id: 'soft', label: 'Doux' },
+                        { id: 'balanced', label: 'Équilibré' },
+                        { id: 'strong', label: 'Fort' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={enhancing}
+                        onClick={() => setEnhanceStrength(opt.id)}
+                        className={`py-1 rounded text-[10.5px] border cursor-pointer transition-colors disabled:opacity-50 ${
+                          enhanceStrength === opt.id
+                            ? 'bg-[#2f8b7d]/20 border-[#54c4b6] text-[#7de0d2]'
+                            : 'bg-[#181c24] border-[#262c38] text-[#8e98aa] hover:text-[#cfd5e0]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-1 pt-0.5 text-[11px] text-[#b8c0cf]">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Réduire musique stéréo (Mid-Side)</span>
+                      <input
+                        type="checkbox"
+                        checked={enhanceMidSide}
+                        disabled={enhancing}
+                        onChange={(e) => setEnhanceMidSide(e.target.checked)}
+                        className="accent-[#54c4b6]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Coupe-ronflette 50/60 Hz</span>
+                      <input
+                        type="checkbox"
+                        checked={enhanceRemoveHum}
+                        disabled={enhancing}
+                        onChange={(e) => setEnhanceRemoveHum(e.target.checked)}
+                        className="accent-[#54c4b6]"
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={enhancing || selectedAssetStreaming}
+                    onClick={() => void runEnhanceAudio()}
+                    className="w-full py-1.5 px-3 rounded bg-[#2f8b7d] hover:bg-[#38a393] text-[#0c1211] font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {enhancing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        {enhanceLabel || 'Traitement…'} ({enhancePct}%)
+                      </>
+                    ) : (
+                      <>
+                        <AudioLines className="w-3.5 h-3.5" />
+                        Nettoyer &amp; Normaliser (DSP)
+                      </>
+                    )}
+                  </button>
+                  {enhancing && (
+                    <div className="w-full h-1.5 rounded-full bg-[#1d232f] overflow-hidden">
+                      <div
+                        className="h-full bg-[#54c4b6] transition-all duration-150"
+                        style={{ width: `${Math.max(4, enhancePct)}%` }}
+                      />
+                    </div>
+                  )}
+                  {selectedAssetStreaming && (
+                    <p className="text-[10px] text-[#e5a030]/90 leading-snug">
+                      Média long en streaming (&gt; 45 min / 500 Mo) : traitement PCM complet non disponible en RAM.
+                    </p>
+                  )}
+                  {selectedAssetEnhanced && !enhancing && (
+                    <button
+                      type="button"
+                      onClick={onRestoreOriginalAudio}
+                      className="w-full py-1 px-2.5 rounded bg-[#181c24] hover:bg-[#222835] border border-[#2f3748] text-[10.5px] text-[#cfd5e0] cursor-pointer"
+                    >
+                      Restaurer l’audio original
+                    </button>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-[#232833] space-y-2">
+                  <div className="text-[11.5px] font-medium text-[#cfd5e0]">
+                    Actions rapides
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSilenceForAsset(selectedClip.assetId)}
+                    className="w-full py-1.5 px-3 rounded bg-[#e5a030]/14 hover:bg-[#e5a030]/22 border border-[#e5a030]/45 text-[11.5px] font-medium text-[#f2be63] cursor-pointer"
+                  >
+                    Analyser &amp; couper les silences
+                  </button>
+                  {selectedClip.track.startsWith('video') && (
+                    <button
+                      type="button"
+                      onClick={onDetachAudio}
+                      className="w-full py-1.5 px-3 rounded bg-[#1d222c] hover:bg-[#272e3b] border border-[#323a4b] text-[11.5px] text-[#e6e9ef] cursor-pointer"
+                    >
+                      {selectedClip.audioDetached
+                        ? 'Réattacher l’audio à la vidéo'
+                        : 'Détacher l’audio de la vidéo'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onAutoSyncSelected}
+                    className="w-full py-1.5 px-3 rounded bg-[#1d222c] hover:bg-[#272e3b] border border-[#323a4b] text-[11.5px] text-[#e6e9ef] cursor-pointer"
+                  >
+                    Auto-synchro audio (corrélation)
+                  </button>
+                </div>
+              </div>
             ) : (
-              <>
+              <div className="space-y-3">
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-[12px]">
                     <span className="text-[#a3adc0]">Gain</span>
@@ -876,6 +1138,43 @@ export function MediaBin({
                     onChange={(e) => onUpdateAudio({ pan: Number(e.target.value) })}
                     className="w-full studio-slider"
                   />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8e98aa]">Fondu E</span>
+                      <span className="font-mono text-[#e4e7ee]">
+                        {selectedClip.audio.fadeIn.toFixed(1)}s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={0.1}
+                      value={selectedClip.audio.fadeIn}
+                      onChange={(e) => onUpdateAudio({ fadeIn: Number(e.target.value) })}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#8e98aa]">Fondu S</span>
+                      <span className="font-mono text-[#e4e7ee]">
+                        {selectedClip.audio.fadeOut.toFixed(1)}s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={0.1}
+                      value={selectedClip.audio.fadeOut}
+                      onChange={(e) => onUpdateAudio({ fadeOut: Number(e.target.value) })}
+                      className="w-full studio-slider"
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-2 border-t border-[#232833] space-y-2">
@@ -960,177 +1259,28 @@ export function MediaBin({
                   </label>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#8e98aa]">Fondu E</span>
-                      <span className="font-mono text-[#e4e7ee]">
-                        {selectedClip.audio.fadeIn.toFixed(1)}s
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={3}
-                      step={0.1}
-                      value={selectedClip.audio.fadeIn}
-                      onChange={(e) => onUpdateAudio({ fadeIn: Number(e.target.value) })}
-                      className="w-full studio-slider"
-                    />
+                <div className="space-y-1.5 pt-2 border-t border-[#232833]">
+                  <div className="text-[12px] font-medium text-[#cfd5e0]">
+                    Visualiseur audio sur la vidéo
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-[#8e98aa]">Fondu S</span>
-                      <span className="font-mono text-[#e4e7ee]">
-                        {selectedClip.audio.fadeOut.toFixed(1)}s
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={3}
-                      step={0.1}
-                      value={selectedClip.audio.fadeOut}
-                      onChange={(e) => onUpdateAudio({ fadeOut: Number(e.target.value) })}
-                      className="w-full studio-slider"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-2 space-y-2 border-t border-[#232833]">
-                  <div className="space-y-1.5 rounded-md bg-[#12161e] border border-[#262d3b] p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11.5px] font-medium text-[#e4e7ee]">
-                        Nettoyage voix &amp; actions (DSP)
-                      </span>
-                      <span className="text-[10px] font-mono text-[#54c4b6]">
-                        Sans IA
-                      </span>
-                    </div>
-                    <p className="text-[10.5px] text-[#7e889b] leading-snug">
-                      Filtre de Wiener, atténuation musique stéréo (Mid-Side), coupe-ronflette et normalisation -16 LUFS. Les transitoires d’action sont préservés.
-                    </p>
-                    <div className="grid grid-cols-3 gap-1 pt-0.5">
-                      {(
-                        [
-                          { id: 'soft', label: 'Doux' },
-                          { id: 'balanced', label: 'Équilibré' },
-                          { id: 'strong', label: 'Fort' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={enhancing}
-                          onClick={() => setEnhanceStrength(opt.id)}
-                          className={`py-1 rounded text-[10.5px] border cursor-pointer transition-colors disabled:opacity-50 ${
-                            enhanceStrength === opt.id
-                              ? 'bg-[#2f8b7d]/20 border-[#54c4b6] text-[#7de0d2]'
-                              : 'bg-[#181c24] border-[#262c38] text-[#8e98aa] hover:text-[#cfd5e0]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="space-y-1 pt-0.5 text-[11px] text-[#b8c0cf]">
-                      <label className="flex items-center justify-between cursor-pointer">
-                        <span>Réduire musique stéréo (Mid-Side)</span>
-                        <input
-                          type="checkbox"
-                          checked={enhanceMidSide}
-                          disabled={enhancing}
-                          onChange={(e) => setEnhanceMidSide(e.target.checked)}
-                          className="accent-[#54c4b6]"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between cursor-pointer">
-                        <span>Coupe-ronflette 50/60 Hz</span>
-                        <input
-                          type="checkbox"
-                          checked={enhanceRemoveHum}
-                          disabled={enhancing}
-                          onChange={(e) => setEnhanceRemoveHum(e.target.checked)}
-                          className="accent-[#54c4b6]"
-                        />
-                      </label>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={enhancing || selectedAssetStreaming}
-                      onClick={() => void runEnhanceAudio()}
-                      className="w-full py-1.5 px-3 rounded bg-[#2f8b7d] hover:bg-[#38a393] text-[#0c1211] font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                    >
-                      {enhancing ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          {enhanceLabel || 'Traitement…'} ({enhancePct}%)
-                        </>
-                      ) : (
-                        <>
-                          <AudioLines className="w-3.5 h-3.5" />
-                          Nettoyer &amp; Normaliser (DSP)
-                        </>
-                      )}
-                    </button>
-                    {enhancing && (
-                      <div className="w-full h-1.5 rounded-full bg-[#1d232f] overflow-hidden">
-                        <div
-                          className="h-full bg-[#54c4b6] transition-all duration-150"
-                          style={{ width: `${Math.max(4, enhancePct)}%` }}
-                        />
-                      </div>
-                    )}
-                    {selectedAssetStreaming && (
-                      <p className="text-[10px] text-[#e5a030]/90 leading-snug">
-                        Média long en streaming (&gt; 45 min / 500 Mo) : non décodé en RAM pour éviter de saturer le navigateur.
-                      </p>
-                    )}
-                    {selectedAssetEnhanced && !enhancing && (
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['none', 'bars', 'waveform', 'circle'] as AudioVisualizerMode[]).map((m) => (
                       <button
+                        key={m}
                         type="button"
-                        onClick={onRestoreOriginalAudio}
-                        className="w-full py-1 px-2.5 rounded bg-[#181c24] hover:bg-[#222835] border border-[#2f3748] text-[10.5px] text-[#cfd5e0] cursor-pointer"
+                        onClick={() => onVisualizerModeChange(m)}
+                        className={`py-1 rounded text-[10.5px] border cursor-pointer ${
+                          visualizerMode === m
+                            ? 'bg-[#e5a030]/15 border-[#e5a030] text-[#f2be63]'
+                            : 'bg-[#181c24] border-[#262c38] text-[#8e98aa]'
+                        }`}
                       >
-                        Restaurer l’audio original
+                        {m === 'none' ? 'Off' : m === 'bars' ? 'Barres' : m === 'waveform' ? 'Onde' : 'Cercle'}
                       </button>
-                    )}
+                    ))}
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={onNormalizeAudio}
-                    className="w-full py-1.5 px-3 rounded bg-[#1d222c] hover:bg-[#272e3b] border border-[#323a4b] text-[11.5px] text-[#e6e9ef] cursor-pointer"
-                  >
-                    Normaliser le volume (LUFS)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onAutoSyncSelected}
-                    className="w-full py-1.5 px-3 rounded bg-[#1d222c] hover:bg-[#272e3b] border border-[#323a4b] text-[11.5px] text-[#e6e9ef] cursor-pointer"
-                  >
-                    Auto-synchro audio (corrélation)
-                  </button>
-                  {selectedClip.track.startsWith('video') && (
-                    <button
-                      type="button"
-                      onClick={onDetachAudio}
-                      className="w-full py-1.5 px-3 rounded bg-[#1d222c] hover:bg-[#272e3b] border border-[#323a4b] text-[11.5px] text-[#e6e9ef] cursor-pointer"
-                    >
-                      {selectedClip.audioDetached
-                        ? 'Réattacher l’audio à la vidéo'
-                        : 'Détacher l’audio de la vidéo'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onOpenSilenceForAsset(selectedClip.assetId)}
-                    className="w-full py-1.5 px-3 rounded bg-[#e5a030]/14 hover:bg-[#e5a030]/22 border border-[#e5a030]/45 text-[11.5px] font-medium text-[#f2be63] cursor-pointer"
-                  >
-                    Analyser &amp; couper les silences
-                  </button>
                 </div>
-              </>
+              </div>
             )}
           </div>
         )}

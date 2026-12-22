@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import {
   Activity,
+  AudioLines,
   Copy,
   Crop,
   Diamond,
+  Loader2,
   Move,
   Palette,
   Scissors,
@@ -13,7 +15,9 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { PreviewCanvasMode } from './PreviewStage';
+import type { EnhancerStrength } from '../engine/audioEnhancer';
 import type {
+  AudioSettings,
   CaptionStylePreset,
   ClipAnimType,
   KeyframeEasing,
@@ -58,6 +62,19 @@ interface InspectorPanelProps {
   onOpenSilenceForClip: (clip: TimelineClip) => void;
   onOpenAutoMontageForClip: (clip: TimelineClip) => void;
   onOpenColorGrading: () => void;
+  onUpdateAudio: (partial: Partial<AudioSettings>) => void;
+  onNormalizeAudio: () => void;
+  onEnhanceAudio: (options: {
+    strength: EnhancerStrength;
+    reduceStereoMusic: boolean;
+    removeHum: boolean;
+    onProgress?: (pct: number, label: string) => void;
+  }) => Promise<void>;
+  onRestoreOriginalAudio: () => void;
+  selectedAssetEnhanced: boolean;
+  selectedAssetStreaming: boolean;
+  onAutoSyncSelected: () => void;
+  onToggleReverse: () => void;
 }
 
 const KF_PROPS: Array<{ id: KeyframeProperty; label: string }> = [
@@ -95,10 +112,46 @@ export function InspectorPanel({
   onOpenSilenceForClip,
   onOpenAutoMontageForClip,
   onOpenColorGrading,
+  onUpdateAudio,
+  onNormalizeAudio,
+  onEnhanceAudio,
+  onRestoreOriginalAudio,
+  selectedAssetEnhanced,
+  selectedAssetStreaming,
+  onAutoSyncSelected,
+  onToggleReverse,
 }: InspectorPanelProps) {
-  const [tab, setTab] = useState<'image' | 'mask' | 'anim'>('image');
+  const [tab, setTab] = useState<'image' | 'audio' | 'mask' | 'anim'>('image');
   const [kfProp, setKfProp] = useState<KeyframeProperty>('zoom');
   const [kfEasing, setKfEasing] = useState<KeyframeEasing>('ease-in-out');
+  const [enhanceStrength, setEnhanceStrength] = useState<EnhancerStrength>('balanced');
+  const [enhanceMidSide, setEnhanceMidSide] = useState(true);
+  const [enhanceRemoveHum, setEnhanceRemoveHum] = useState(true);
+  const [enhancing, setEnhancing] = useState(false);
+  const [enhancePct, setEnhancePct] = useState(0);
+  const [enhanceLabel, setEnhanceLabel] = useState('');
+
+  const runEnhanceAudio = async () => {
+    if (enhancing || selectedAssetStreaming) return;
+    setEnhancing(true);
+    setEnhancePct(2);
+    setEnhanceLabel('Préparation…');
+    try {
+      await onEnhanceAudio({
+        strength: enhanceStrength,
+        reduceStereoMusic: enhanceMidSide,
+        removeHum: enhanceRemoveHum,
+        onProgress: (pct, label) => {
+          setEnhancePct(pct);
+          setEnhanceLabel(label);
+        },
+      });
+    } finally {
+      setEnhancing(false);
+      setEnhancePct(0);
+      setEnhanceLabel('');
+    }
+  };
 
   const getCurrentPropValue = (clip: TimelineClip, prop: KeyframeProperty): number => {
     switch (prop) {
@@ -108,6 +161,8 @@ export function InspectorPanel({
       default: return clip.effects[prop];
     }
   };
+
+  const isAudioClip = Boolean(selectedClip && selectedClip.track.startsWith('audio'));
 
   return (
     <aside className="w-[286px] shrink-0 bg-[#12151b] border-l border-[#232833] flex flex-col min-h-0 select-none">
@@ -121,25 +176,38 @@ export function InspectorPanel({
                 ? 'Inspecteur'
                 : 'Aperçu du projet'}
         </span>
-        {selectedClip && !selectedClip.track.startsWith('audio') && (
-          <div className="flex items-center gap-1 text-[10.5px]">
-            {(['image', 'mask', 'anim'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTab(t)}
-                className={`px-2 py-0.5 rounded cursor-pointer ${
-                  tab === t
-                    ? 'bg-[#e5a030]/18 text-[#f2be63]'
-                    : 'text-[#848ea2] hover:text-[#eef0f4]'
-                }`}
-              >
-                {t === 'image' ? 'Image' : t === 'mask' ? 'Masque' : 'Anim.'}
-              </button>
-            ))}
-          </div>
+        {isAudioClip && (
+          <span className="text-[10.5px] font-medium text-[#54c4b6]">
+            Son
+          </span>
         )}
       </div>
+
+      {selectedClip && !isAudioClip && (
+        <div className="grid grid-cols-4 border-b border-[#232833] bg-[#101318] shrink-0">
+          {(
+            [
+              { id: 'image', label: 'Image' },
+              { id: 'audio', label: 'Son' },
+              { id: 'mask', label: 'Masque' },
+              { id: 'anim', label: 'Anim.' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`py-2 text-[11px] font-medium transition-colors cursor-pointer border-b-2 ${
+                tab === t.id
+                  ? 'border-[#e5a030] text-[#eef0f4] bg-[#161a22]'
+                  : 'border-transparent text-[#848ea2] hover:text-[#dce0e8]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-4 min-h-0">
         {selectedOverlay ? (
@@ -377,28 +445,17 @@ export function InspectorPanel({
             </div>
 
             {/* TAB 1: IMAGE / TRANSFORM / 360 / LAYOUT / CROP */}
-            {(tab === 'image' || selectedClip.track.startsWith('audio')) && (
+            {tab === 'image' && !isAudioClip && (
               <div className="space-y-3 pt-2 border-t border-[#232833]">
-                <div className="grid grid-cols-2 gap-2.5 text-[11px] text-[#8e98aa]">
-                  <label className="space-y-1">
-                    <span>Vitesse {selectedClip.speed.toFixed(2)}×</span>
-                    <input
-                      type="range" min={0.25} max={3} step={0.05}
-                      value={selectedClip.speed}
-                      onChange={(e) => onUpdateClip(selectedClip.id, { speed: Number(e.target.value) })}
-                      className="w-full studio-slider"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span>Vol {gainToDb(selectedClip.audio.volume)}</span>
-                    <input
-                      type="range" min={0} max={2} step={0.02}
-                      value={selectedClip.audio.volume}
-                      onChange={(e) => onUpdateClip(selectedClip.id, { audio: { ...selectedClip.audio, volume: Number(e.target.value) } })}
-                      className="w-full studio-slider"
-                    />
-                  </label>
-                </div>
+                <label className="block space-y-1 text-[11px] text-[#8e98aa]">
+                  <span>Vitesse {selectedClip.speed.toFixed(2)}×</span>
+                  <input
+                    type="range" min={0.25} max={3} step={0.05}
+                    value={selectedClip.speed}
+                    onChange={(e) => onUpdateClip(selectedClip.id, { speed: Number(e.target.value) })}
+                    className="w-full studio-slider"
+                  />
+                </label>
 
                 {!selectedClip.track.startsWith('audio') && (
                   <>
@@ -622,14 +679,328 @@ export function InspectorPanel({
                           </option>
                         ))}
                       </select>
+                      <button
+                        type="button"
+                        onClick={() => onOpenAutoMontageForClip(selectedClip)}
+                        className="w-full py-1.5 px-3 rounded-md bg-[#1d222c] hover:bg-[#272e3b] border border-[#343c4d] text-[11.5px] font-medium text-[#e4e7ee] flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Wand2 className="w-3.5 h-3.5 text-[#e5a030]" />
+                        Détecter les temps forts
+                      </button>
                     </div>
                   </>
                 )}
               </div>
             )}
 
-            {/* TAB 2: MASKS, CHROMA KEY & TRACK MATTE */}
-            {tab === 'mask' && !selectedClip.track.startsWith('audio') && (
+            {/* TAB 2: SON / NORMALISATION / DSP / MIXAGE & EQ */}
+            {(tab === 'audio' || isAudioClip) && (
+              <div className="space-y-3.5 pt-2 border-t border-[#232833]">
+                <button
+                  type="button"
+                  onClick={onNormalizeAudio}
+                  disabled={selectedAssetStreaming}
+                  className="w-full py-2 px-3 rounded-md bg-[#e5a030] hover:bg-[#f0b144] text-[#111317] font-semibold text-[12px] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                >
+                  Normaliser le volume (-16 LUFS)
+                </button>
+
+                <div className="space-y-1.5 rounded-md bg-[#12161e] border border-[#262d3b] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-medium text-[#e4e7ee]">
+                      Nettoyage voix &amp; actions (DSP)
+                    </span>
+                    <span className="text-[10px] font-mono text-[#54c4b6]">
+                      Sans IA
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-[#7e889b] leading-snug">
+                    Réduit la musique de fond et les bruits gênants tout en gardant la voix et les actions nettes (-16 LUFS).
+                  </p>
+                  <div className="grid grid-cols-3 gap-1 pt-0.5">
+                    {(
+                      [
+                        { id: 'soft', label: 'Doux' },
+                        { id: 'balanced', label: 'Équilibré' },
+                        { id: 'strong', label: 'Fort' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={enhancing}
+                        onClick={() => setEnhanceStrength(opt.id)}
+                        className={`py-1 rounded text-[10.5px] border cursor-pointer transition-colors disabled:opacity-50 ${
+                          enhanceStrength === opt.id
+                            ? 'bg-[#2f8b7d]/20 border-[#54c4b6] text-[#7de0d2]'
+                            : 'bg-[#181c24] border-[#262c38] text-[#8e98aa] hover:text-[#cfd5e0]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-1 pt-0.5 text-[11px] text-[#b8c0cf]">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Réduire musique stéréo (Mid-Side)</span>
+                      <input
+                        type="checkbox"
+                        checked={enhanceMidSide}
+                        disabled={enhancing}
+                        onChange={(e) => setEnhanceMidSide(e.target.checked)}
+                        className="accent-[#54c4b6]"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span>Coupe-ronflette 50/60 Hz</span>
+                      <input
+                        type="checkbox"
+                        checked={enhanceRemoveHum}
+                        disabled={enhancing}
+                        onChange={(e) => setEnhanceRemoveHum(e.target.checked)}
+                        className="accent-[#54c4b6]"
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={enhancing || selectedAssetStreaming}
+                    onClick={() => void runEnhanceAudio()}
+                    className="w-full py-1.5 px-3 rounded bg-[#2f8b7d] hover:bg-[#38a393] text-[#0c1211] font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                  >
+                    {enhancing ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        {enhanceLabel || 'Traitement…'} ({enhancePct}%)
+                      </>
+                    ) : (
+                      <>
+                        <AudioLines className="w-3.5 h-3.5" />
+                        Nettoyer &amp; Normaliser (DSP)
+                      </>
+                    )}
+                  </button>
+                  {enhancing && (
+                    <div className="w-full h-1.5 rounded-full bg-[#1d232f] overflow-hidden">
+                      <div
+                        className="h-full bg-[#54c4b6] transition-all duration-150"
+                        style={{ width: `${Math.max(4, enhancePct)}%` }}
+                      />
+                    </div>
+                  )}
+                  {selectedAssetStreaming && (
+                    <p className="text-[10px] text-[#e5a030]/90 leading-snug">
+                      Média long en streaming (&gt; 45 min / 500 Mo) : traitement PCM complet non disponible en RAM.
+                    </p>
+                  )}
+                  {selectedAssetEnhanced && !enhancing && (
+                    <button
+                      type="button"
+                      onClick={onRestoreOriginalAudio}
+                      className="w-full py-1 px-2.5 rounded bg-[#181c24] hover:bg-[#222835] border border-[#2f3748] text-[10.5px] text-[#cfd5e0] cursor-pointer"
+                    >
+                      Restaurer l’audio original
+                    </button>
+                  )}
+                </div>
+
+                {/* Volume & Pan */}
+                <div className="space-y-2.5 pt-2 border-t border-[#1e232d]">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11.5px]">
+                      <span className="text-[#a3adc0]">Volume</span>
+                      <span className="font-mono text-[#eef0f4]">
+                        {Math.round(selectedClip.audio.volume * 100)}% ({gainToDb(selectedClip.audio.volume)})
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.02}
+                      value={selectedClip.audio.volume}
+                      onChange={(e) => onUpdateAudio({ volume: Number(e.target.value) })}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11.5px]">
+                      <span className="text-[#a3adc0]">Panoramique</span>
+                      <span className="font-mono text-[#eef0f4]">
+                        {selectedClip.audio.pan === 0
+                          ? 'Centre'
+                          : selectedClip.audio.pan < 0
+                            ? `G ${Math.round(Math.abs(selectedClip.audio.pan) * 100)}%`
+                            : `D ${Math.round(selectedClip.audio.pan * 100)}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.05}
+                      value={selectedClip.audio.pan}
+                      onChange={(e) => onUpdateAudio({ pan: Number(e.target.value) })}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="space-y-1 text-[11px] text-[#8e98aa]">
+                      <span>Fondu E {selectedClip.audio.fadeIn.toFixed(1)}s</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={3}
+                        step={0.1}
+                        value={selectedClip.audio.fadeIn}
+                        onChange={(e) => onUpdateAudio({ fadeIn: Number(e.target.value) })}
+                        className="w-full studio-slider"
+                      />
+                    </label>
+                    <label className="space-y-1 text-[11px] text-[#8e98aa]">
+                      <span>Fondu S {selectedClip.audio.fadeOut.toFixed(1)}s</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={3}
+                        step={0.1}
+                        value={selectedClip.audio.fadeOut}
+                        onChange={(e) => onUpdateAudio({ fadeOut: Number(e.target.value) })}
+                        className="w-full studio-slider"
+                      />
+                    </label>
+                  </div>
+                  {isAudioClip && (
+                    <label className="block space-y-1 text-[11px] text-[#8e98aa] pt-1">
+                      <span>Vitesse {selectedClip.speed.toFixed(2)}×</span>
+                      <input
+                        type="range" min={0.25} max={3} step={0.05}
+                        value={selectedClip.speed}
+                        onChange={(e) => onUpdateClip(selectedClip.id, { speed: Number(e.target.value) })}
+                        className="w-full studio-slider"
+                      />
+                    </label>
+                  )}
+                </div>
+
+                {/* EQ 3 bands */}
+                <div className="space-y-2 pt-2 border-t border-[#1e232d]">
+                  <div className="text-[11.5px] font-medium text-[#cfd5e0]">
+                    Égaliseur 3 bandes
+                  </div>
+                  {[
+                    { key: 'eqBass' as const, label: 'Graves (220 Hz)', val: selectedClip.audio.eqBass },
+                    { key: 'eqMid' as const, label: 'Médiums (1,2 kHz)', val: selectedClip.audio.eqMid },
+                    { key: 'eqTreble' as const, label: 'Aigus (4,2 kHz)', val: selectedClip.audio.eqTreble },
+                  ].map((band) => (
+                    <div key={band.key} className="space-y-0.5">
+                      <div className="flex justify-between text-[10.5px]">
+                        <span className="text-[#8e98aa]">{band.label}</span>
+                        <span className="font-mono text-[#e4e7ee]">
+                          {band.val >= 0 ? `+${band.val}` : band.val} dB
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={1}
+                        value={band.val}
+                        onChange={(e) =>
+                          onUpdateAudio({ [band.key]: Number(e.target.value) })
+                        }
+                        className="w-full studio-slider"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Switches */}
+                <div className="space-y-2 pt-2 border-t border-[#1e232d] text-[11.5px] text-[#cfd5e0]">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>Coupe-bas voix (85 Hz)</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedClip.audio.highpass}
+                      onChange={(e) => onUpdateAudio({ highpass: e.target.checked })}
+                      className="accent-[#e5a030]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>Audio Ducking (sous la voix)</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedClip.audio.duckingEnabled}
+                      onChange={(e) => onUpdateAudio({ duckingEnabled: e.target.checked })}
+                      className="accent-[#e5a030]"
+                    />
+                  </label>
+                  {selectedClip.audio.duckingEnabled && (
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10.5px] text-[#8e98aa]">
+                        <span>Atténuation</span>
+                        <span className="font-mono text-[#e4e7ee]">
+                          {selectedClip.audio.duckingAmountDb} dB
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-24}
+                        max={-3}
+                        step={1}
+                        value={selectedClip.audio.duckingAmountDb}
+                        onChange={(e) =>
+                          onUpdateAudio({ duckingAmountDb: Number(e.target.value) })
+                        }
+                        className="w-full studio-slider"
+                      />
+                    </div>
+                  )}
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>Lecture inversée (Reverse)</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedClip.reversed}
+                      onChange={onToggleReverse}
+                      className="accent-[#e5a030]"
+                    />
+                  </label>
+                </div>
+
+                {/* Audio actions */}
+                <div className="space-y-1.5 pt-2 border-t border-[#1e232d]">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSilenceForClip(selectedClip)}
+                    className="w-full py-1.5 px-3 rounded-md bg-[#1d222c] hover:bg-[#272e3b] border border-[#343c4d] text-[11.5px] font-medium text-[#e4e7ee] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Activity className="w-3.5 h-3.5 text-[#54c4b6]" />
+                    Couper les silences (DSP)
+                  </button>
+                  {!isAudioClip && (
+                    <button
+                      type="button"
+                      onClick={onDetachAudio}
+                      className="w-full py-1.5 px-3 rounded-md bg-[#1d222c] hover:bg-[#272e3b] border border-[#343c4d] text-[11.5px] text-[#e4e7ee] cursor-pointer"
+                    >
+                      {selectedClip.audioDetached
+                        ? 'Réattacher l’audio à la vidéo'
+                        : 'Détacher l’audio de la vidéo'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onAutoSyncSelected}
+                    className="w-full py-1.5 px-3 rounded-md bg-[#1d222c] hover:bg-[#272e3b] border border-[#343c4d] text-[11.5px] text-[#e4e7ee] cursor-pointer"
+                  >
+                    Auto-synchro audio (corrélation)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: MASKS, CHROMA KEY & TRACK MATTE */}
+            {tab === 'mask' && !isAudioClip && (
               <div className="space-y-3.5 pt-2 border-t border-[#232833]">
                 <label className="block space-y-1 text-[11.5px] text-[#9aa4b6]">
                   <span>Masque géométrique</span>
@@ -737,8 +1108,8 @@ export function InspectorPanel({
               </div>
             )}
 
-            {/* TAB 3: KEYFRAMES, MOTION BLUR & ANIMATIONS */}
-            {tab === 'anim' && !selectedClip.track.startsWith('audio') && (
+            {/* TAB 4: KEYFRAMES, MOTION BLUR & ANIMATIONS */}
+            {tab === 'anim' && !isAudioClip && (
               <div className="space-y-3.5 pt-2 border-t border-[#232833]">
                 <div className="space-y-2">
                   <div className="text-[11.5px] font-medium text-[#cfd5e0]">
@@ -868,25 +1239,6 @@ export function InspectorPanel({
               </div>
             )}
 
-            {/* DSP actions */}
-            <div className="pt-2 border-t border-[#232833] space-y-1.5">
-              <button
-                type="button"
-                onClick={() => onOpenSilenceForClip(selectedClip)}
-                className="w-full py-1.5 px-3 rounded-md bg-[#1d222c] hover:bg-[#272e3b] border border-[#343c4d] text-[11.5px] font-medium text-[#e4e7ee] flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Activity className="w-3.5 h-3.5 text-[#54c4b6]" />
-                Couper les silences (DSP)
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenAutoMontageForClip(selectedClip)}
-                className="w-full py-1.5 px-3 rounded-md bg-[#1d222c] hover:bg-[#272e3b] border border-[#343c4d] text-[11.5px] font-medium text-[#e4e7ee] flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Wand2 className="w-3.5 h-3.5 text-[#e5a030]" />
-                Détecter les temps forts
-              </button>
-            </div>
           </>
         ) : (
           <div className="space-y-4">
@@ -907,7 +1259,7 @@ export function InspectorPanel({
               </div>
             </div>
             <p className="text-[12px] text-[#7f899d] leading-relaxed">
-              Sélectionnez un ou plusieurs plans (rectangle de lasso ou Maj + clic) pour ajuster les effets, masques, images clés, 360° ou mises en page multi-plans.
+              Sélectionnez un ou plusieurs plans pour régler les onglets Image, Son (normalisation &amp; nettoyage), Masque et Anim.
             </p>
           </div>
         )}

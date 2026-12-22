@@ -2250,6 +2250,22 @@ export default function App() {
                 setIsPlaying(false);
                 setActiveView('color');
               }}
+              onUpdateAudio={handleUpdateAudio}
+              onNormalizeAudio={handleNormalizeAudio}
+              onEnhanceAudio={handleEnhanceAudio}
+              onRestoreOriginalAudio={handleRestoreOriginalAudio}
+              selectedAssetEnhanced={Boolean(
+                selectedClip && assetMap.get(selectedClip.assetId)?.audioEnhanced
+              )}
+              selectedAssetStreaming={Boolean(
+                selectedClip && assetMap.get(selectedClip.assetId)?.streamingAudio
+              )}
+              onAutoSyncSelected={handleAutoSyncSelected}
+              onToggleReverse={() => {
+                if (!selectedClip) return;
+                handleUpdateClip(selectedClip.id, { reversed: !selectedClip.reversed });
+                showToast(selectedClip.reversed ? 'Lecture normale' : 'Lecture inversée (Reverse)');
+              }}
             />
           </div>
 
