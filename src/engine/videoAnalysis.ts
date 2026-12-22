@@ -218,30 +218,38 @@ export async function extractVideoThumbnails(
   count = 8
 ): Promise<string[]> {
   const thumbs: string[] = [];
+  const isVeryLong = duration > 1500;
+  const effectiveCount = isVeryLong ? Math.min(count, 4) : count;
   const video = document.createElement('video');
   video.src = url;
   video.muted = true;
   video.playsInline = true;
-  video.preload = 'auto';
+  video.preload = isVeryLong ? 'metadata' : 'auto';
 
-  await new Promise<void>((resolve) => {
-    video.addEventListener('loadeddata', () => resolve(), { once: true });
-    setTimeout(resolve, 1800);
-  });
+  try {
+    await new Promise<void>((resolve) => {
+      video.addEventListener('loadeddata', () => resolve(), { once: true });
+      setTimeout(resolve, isVeryLong ? 4000 : 1800);
+    });
 
-  if (video.readyState < 2) return thumbs;
+    if (video.readyState < 2) return thumbs;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = 160;
-  canvas.height = 90;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return thumbs;
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 90;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return thumbs;
 
-  for (let i = 0; i < count; i++) {
-    const t = Math.min(duration - 0.05, (i + 0.5) * (duration / count));
-    await waitForSeek(video, Math.max(0, t));
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    thumbs.push(canvas.toDataURL('image/jpeg', 0.65));
+    for (let i = 0; i < effectiveCount; i++) {
+      const t = Math.min(duration - 0.05, (i + 0.5) * (duration / effectiveCount));
+      await waitForSeek(video, Math.max(0, t));
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      thumbs.push(canvas.toDataURL('image/jpeg', 0.65));
+    }
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
   }
 
   return thumbs;

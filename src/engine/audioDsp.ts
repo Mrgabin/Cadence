@@ -491,10 +491,28 @@ export function detectSilencesFromFeatures(
   };
 }
 
+export const MAX_DECODE_AUDIO_BYTES = 250 * 1024 * 1024; // 250 MB
+export const MAX_DECODE_AUDIO_DURATION_SEC = 25 * 60; // 25 minutes
+
 /**
  * Decodes an uploaded video/audio File into a Web Audio AudioBuffer.
+ * Skips full in-memory decoding for very large or very long files to prevent
+ * browser ArrayBuffer/RAM exhaustion (caller should stream audio via native media element).
  */
-export async function decodeAudioFromFile(file: File): Promise<AudioBuffer | undefined> {
+export async function decodeAudioFromFile(
+  file: File,
+  durationHintSec?: number
+): Promise<AudioBuffer | undefined> {
+  if (file.size > MAX_DECODE_AUDIO_BYTES) {
+    return undefined;
+  }
+  if (
+    typeof durationHintSec === 'number' &&
+    Number.isFinite(durationHintSec) &&
+    durationHintSec > MAX_DECODE_AUDIO_DURATION_SEC
+  ) {
+    return undefined;
+  }
   try {
     const arrayBuffer = await file.arrayBuffer();
     const AudioCtx =
@@ -514,7 +532,24 @@ export async function decodeAudioFromFile(file: File): Promise<AudioBuffer | und
 }
 
 /**
- * Synthesizes a silent fallback AudioBuffer when a video has no audio track.
+ * Lightweight placeholder waveform peaks for streamed long media files
+ * where full PCM decoding into RAM is intentionally skipped.
+ */
+export function extractStreamingWaveformPeaks(bucketCount = 640): number[] {
+  const peaks: number[] = new Array(bucketCount);
+  for (let i = 0; i < bucketCount; i++) {
+    const wave =
+      0.24 +
+      0.1 * Math.sin(i * 0.23) +
+      0.06 * Math.sin(i * 0.71 + 1.3);
+    peaks[i] = Math.max(0.12, Math.min(0.45, wave));
+  }
+  return peaks;
+}
+
+/**
+ * Synthesizes a silent fallback AudioBuffer when a short video has no audio track.
+ * Clamped to MAX_DECODE_AUDIO_DURATION_SEC to avoid multi-gigabyte allocations.
  */
 export function createEmptyAudioBuffer(duration: number, sampleRate = 16000): AudioBuffer {
   const AudioCtx =
@@ -522,7 +557,8 @@ export function createEmptyAudioBuffer(duration: number, sampleRate = 16000): Au
     (window as unknown as { webkitAudioContext: typeof AudioContext })
       .webkitAudioContext;
   const ctx = new AudioCtx();
-  const buf = ctx.createBuffer(1, Math.max(1, Math.floor(duration * sampleRate)), sampleRate);
+  const safeDuration = Math.min(Math.max(0.5, duration), MAX_DECODE_AUDIO_DURATION_SEC);
+  const buf = ctx.createBuffer(1, Math.max(1, Math.floor(safeDuration * sampleRate)), sampleRate);
   ctx.close().catch(() => undefined);
   return buf;
 }

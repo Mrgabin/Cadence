@@ -1,8 +1,10 @@
 import type { MediaAsset } from '../types/editor';
 import { createId } from '../utils/time';
 import {
-  createEmptyAudioBuffer,
+  MAX_DECODE_AUDIO_BYTES,
+  MAX_DECODE_AUDIO_DURATION_SEC,
   decodeAudioFromFile,
+  extractStreamingWaveformPeaks,
   extractWaveformPeaks,
 } from './audioDsp';
 import { extractVideoThumbnails } from './videoAnalysis';
@@ -31,20 +33,31 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
   }
 
   if (type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac)$/i.test(file.name)) {
-    const audioBuffer = await decodeAudioFromFile(file);
-    const duration = audioBuffer?.duration ?? (await probeMediaDuration(url, 'audio'));
-    const peaks = extractWaveformPeaks(audioBuffer, 640);
+    const probedDuration = await probeMediaDuration(url, 'audio');
+    const audioBuffer = await decodeAudioFromFile(file, probedDuration);
+    const streamingAudio = !audioBuffer;
+    const duration = Math.max(0.5, audioBuffer?.duration ?? probedDuration);
+    const peaks = audioBuffer
+      ? extractWaveformPeaks(audioBuffer, 640)
+      : extractStreamingWaveformPeaks(640);
+    const audioNote = streamingAudio
+      ? file.size > MAX_DECODE_AUDIO_BYTES || probedDuration > MAX_DECODE_AUDIO_DURATION_SEC
+        ? 'Audio long lu en streaming direct (sans limite RAM)'
+        : 'Audio lu en streaming direct'
+      : undefined;
     return {
       id: createId('asset_aud'),
       name: file.name,
       kind: 'audio',
-      duration: Math.max(0.5, duration),
+      duration,
       width: 1280,
       height: 720,
       sizeBytes: file.size,
       url,
       file,
       audioBuffer,
+      streamingAudio,
+      audioNote,
       peaks,
       thumbnails: [],
       transcript: [],
@@ -52,12 +65,19 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
     };
   }
 
-  // Video file
+  // Video file: probe metadata FIRST so huge files (e.g. 212 min) are never fully read into RAM
   const meta = await probeVideoMeta(url);
-  const decoded = await decodeAudioFromFile(file);
+  const decoded = await decodeAudioFromFile(file, meta.duration);
+  const streamingAudio = !decoded;
   const duration = Math.max(0.5, meta.duration || decoded?.duration || 5);
-  const audioBuffer = decoded ?? createEmptyAudioBuffer(duration);
-  const peaks = extractWaveformPeaks(audioBuffer, 720);
+  const peaks = decoded
+    ? extractWaveformPeaks(decoded, 720)
+    : extractStreamingWaveformPeaks(720);
+  const audioNote = streamingAudio
+    ? file.size > MAX_DECODE_AUDIO_BYTES || duration > MAX_DECODE_AUDIO_DURATION_SEC
+      ? 'Vidéo longue : audio lu en streaming direct (sans limite mémoire du navigateur)'
+      : 'Audio lu en streaming direct via le lecteur vidéo du navigateur'
+    : undefined;
   const thumbnails = await extractVideoThumbnails(url, duration, 8).catch(() => []);
 
   return {
@@ -70,7 +90,9 @@ export async function importLocalMediaFile(file: File): Promise<MediaAsset> {
     sizeBytes: file.size,
     url,
     file,
-    audioBuffer,
+    audioBuffer: decoded,
+    streamingAudio,
+    audioNote,
     peaks,
     thumbnails,
     transcript: [],
@@ -91,10 +113,23 @@ function probeMediaDuration(url: string, kind: 'audio' | 'video'): Promise<numbe
   return new Promise((resolve) => {
     const el = document.createElement(kind);
     el.preload = 'metadata';
-    el.onloadedmetadata = () => resolve(Number.isFinite(el.duration) ? el.duration : 5);
-    el.onerror = () => resolve(5);
+    const done = (val: number) => {
+      el.onloadedmetadata = null;
+      el.onerror = null;
+      el.removeAttribute('src');
+      el.load();
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => done(5), 15000);
+    el.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      done(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 5);
+    };
+    el.onerror = () => {
+      window.clearTimeout(timer);
+      done(5);
+    };
     el.src = url;
-    setTimeout(() => resolve(5), 2500);
   });
 }
 
@@ -104,14 +139,29 @@ function probeVideoMeta(
   return new Promise((resolve) => {
     const el = document.createElement('video');
     el.preload = 'metadata';
-    el.onloadedmetadata = () =>
-      resolve({
-        duration: Number.isFinite(el.duration) ? el.duration : 5,
+    const done = (res: { duration: number; width: number; height: number }) => {
+      el.onloadedmetadata = null;
+      el.onerror = null;
+      el.removeAttribute('src');
+      el.load();
+      resolve(res);
+    };
+    const timer = window.setTimeout(
+      () => done({ duration: 5, width: 1280, height: 720 }),
+      15000
+    );
+    el.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      done({
+        duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 5,
         width: el.videoWidth || 1280,
         height: el.videoHeight || 720,
       });
-    el.onerror = () => resolve({ duration: 5, width: 1280, height: 720 });
+    };
+    el.onerror = () => {
+      window.clearTimeout(timer);
+      done({ duration: 5, width: 1280, height: 720 });
+    };
     el.src = url;
-    setTimeout(() => resolve({ duration: 5, width: 1280, height: 720 }), 3000);
   });
 }

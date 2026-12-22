@@ -222,6 +222,8 @@ export interface MediaAsset {
   url?: string;
   file?: File;
   audioBuffer?: AudioBuffer;
+  streamingAudio?: boolean; // true when audio is streamed via native <video>/<audio> (e.g. very long files)
+  audioNote?: string;
   peaks: number[]; // normalized 0..1 peak array for waveform rendering
   thumbnails: string[]; // data URLs for filmstrip preview
   transcript: TranscriptCue[];

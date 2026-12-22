@@ -187,3 +187,63 @@ export async function transcribeAudioBuffer(
   onProgress?.('Terminé', 100);
   return { cues: allCues, srtText, empty: false };
 }
+
+/**
+ * Pure DSP (zero AI, zero API) subtitle cue generator.
+ * Converts acoustic voice-activity segments into readable, timestamped SRT cues
+ * ready for inline text editing or aligning with a script.
+ */
+export function generateDspSubtitleCues(
+  speechSegments: Array<{ start: number; end: number }>,
+  totalDuration: number,
+  options: { maxCueDuration?: number; minCueDuration?: number } = {}
+): AutoTranscribeResult {
+  const maxDur = options.maxCueDuration ?? 4.2;
+  const minDur = options.minCueDuration ?? 0.25;
+  const cues: TranscriptCue[] = [];
+  let idx = 1;
+
+  for (const seg of speechSegments) {
+    const start = Math.max(0, seg.start);
+    const end = Math.min(totalDuration, seg.end);
+    const span = end - start;
+    if (span < minDur) continue;
+
+    if (span <= maxDur) {
+      cues.push({
+        id: `dsp_cue_${idx}`,
+        start,
+        end,
+        text: `[Parole ${idx}]`,
+      });
+      idx++;
+    } else {
+      const parts = Math.max(2, Math.ceil(span / maxDur));
+      const chunk = span / parts;
+      for (let p = 0; p < parts; p++) {
+        const cStart = start + p * chunk;
+        const cEnd = p === parts - 1 ? end : start + (p + 1) * chunk;
+        cues.push({
+          id: `dsp_cue_${idx}`,
+          start: cStart,
+          end: cEnd,
+          text: `[Parole ${idx}]`,
+        });
+        idx++;
+      }
+    }
+  }
+
+  if (cues.length === 0) {
+    return { cues: [], srtText: '', empty: true };
+  }
+
+  const srtText = cues
+    .map(
+      (cue, i) =>
+        `${i + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${cue.text}`
+    )
+    .join('\n\n');
+
+  return { cues, srtText, empty: false };
+}

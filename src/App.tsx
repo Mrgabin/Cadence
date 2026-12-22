@@ -52,7 +52,7 @@ import { importLocalMediaFile } from './engine/mediaImport';
 import { importClipsFromFcpXml } from './engine/xmlExchange';
 import { parseTranscriptText } from './engine/transcriptEngine';
 import { renderTimelineAudioMix } from './engine/audioExport';
-import { transcribeAudioBuffer } from './engine/autoTranscribe';
+import { generateDspSubtitleCues, transcribeAudioBuffer } from './engine/autoTranscribe';
 import { TimelineAudioEngine } from './engine/audioPlayback';
 import {
   SHORTCUT_PRESETS,
@@ -180,10 +180,16 @@ export default function App() {
 
   const audioEngineRef = useRef<TimelineAudioEngine | null>(null);
   const videoElementsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const imageElementsRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const playheadRef = useRef<number>(0);
   const playStartWallRef = useRef<number>(0);
   const playStartTimeRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    playheadRef.current = playhead;
+  }, [playhead]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -206,8 +212,20 @@ export default function App() {
         v.src = asset.url;
         v.muted = true;
         v.playsInline = true;
-        v.preload = 'auto';
+        v.preload = asset.streamingAudio || asset.duration > 1500 ? 'metadata' : 'auto';
         videoElementsRef.current.set(asset.id, v);
+      }
+      if (
+        asset.kind === 'audio' &&
+        asset.url &&
+        !asset.audioBuffer &&
+        !audioElementsRef.current.has(asset.id)
+      ) {
+        const a = document.createElement('audio');
+        a.src = asset.url;
+        a.muted = true;
+        a.preload = 'metadata';
+        audioElementsRef.current.set(asset.id, a);
       }
       if (asset.kind === 'image' && asset.url && !imageElementsRef.current.has(asset.id)) {
         const img = new Image();
@@ -280,22 +298,30 @@ export default function App() {
 
   const syncVideoElements = useCallback(
     (time: number, playing: boolean) => {
+      const isTrackMuted = (track: TrackId) =>
+        Boolean(
+          trackStates[track]?.muted ||
+            (track === 'audio' && trackStates.audio?.muted) ||
+            (track === 'audio2' && trackStates.audio2?.muted)
+        );
+
       const activeVideos = clips.filter(
         (c) =>
           c.track.startsWith('video') &&
           time >= c.startTime &&
           time < c.startTime + clipDuration(c.sourceStart, c.sourceEnd, c.speed)
       );
-      const activeMap = new Map(activeVideos.map((c) => [c.assetId, c]));
+      const activeVideoMap = new Map(activeVideos.map((c) => [c.assetId, c]));
 
       videoElementsRef.current.forEach((el, assetId) => {
-        const clip = activeMap.get(assetId);
+        const clip = activeVideoMap.get(assetId);
+        const asset = assetMap.get(assetId);
         if (clip) {
           const local = time - clip.startTime;
           const target = clip.reversed
             ? Math.max(0, clip.sourceEnd - local * clip.speed)
             : Math.max(0, clip.sourceStart + local * clip.speed);
-          // Avoid re-seeking while a 4K decoder is mid-seek to prevent flashing/stuttering
+          // Avoid re-seeking while a 4K/long decoder is mid-seek to prevent flashing/stuttering
           const driftThreshold = playing ? 0.65 : 0.04;
           if (!el.seeking && Math.abs(el.currentTime - target) > driftThreshold) {
             try {
@@ -305,17 +331,59 @@ export default function App() {
             }
           }
           el.playbackRate = Math.max(0.25, Math.min(4, clip.speed));
+
+          // Stream audio directly from <video> when no decoded AudioBuffer is in RAM (e.g. 212-min videos)
+          const useNativeAudio = Boolean(playing && asset && !asset.audioBuffer && !clip.reversed);
+          if (useNativeAudio) {
+            el.muted = isMuted || clip.audio.muted || isTrackMuted(clip.track);
+            el.volume = Math.max(0, Math.min(1, clip.audio.volume));
+          } else {
+            el.muted = true;
+          }
+
           if (playing && !clip.reversed && el.paused) {
             el.play().catch(() => undefined);
           } else if ((!playing || clip.reversed) && !el.paused) {
             el.pause();
           }
-        } else if (!el.paused) {
-          el.pause();
+        } else {
+          el.muted = true;
+          if (!el.paused) el.pause();
+        }
+      });
+
+      const activeAudios = clips.filter(
+        (c) =>
+          c.track.startsWith('audio') &&
+          time >= c.startTime &&
+          time < c.startTime + clipDuration(c.sourceStart, c.sourceEnd, c.speed)
+      );
+      const activeAudioMap = new Map(activeAudios.map((c) => [c.assetId, c]));
+
+      audioElementsRef.current.forEach((el, assetId) => {
+        const clip = activeAudioMap.get(assetId);
+        const asset = assetMap.get(assetId);
+        if (clip && playing && asset && !asset.audioBuffer && !clip.reversed) {
+          const local = time - clip.startTime;
+          const target = Math.max(0, clip.sourceStart + local * clip.speed);
+          if (!el.seeking && Math.abs(el.currentTime - target) > 0.65) {
+            try {
+              el.currentTime = target;
+            } catch {
+              // ignore
+            }
+          }
+          el.playbackRate = Math.max(0.25, Math.min(4, clip.speed));
+          el.muted = isMuted || clip.audio.muted || isTrackMuted(clip.track);
+          el.volume = Math.max(0, Math.min(1, clip.audio.volume));
+          if (el.paused) el.play().catch(() => undefined);
+        } else {
+          el.muted = true;
+          if (!el.paused) el.pause();
         }
       });
     },
-    [clips]
+    [clips, assetMap, isMuted, trackStates]
   );
 
   // Sync video elements smoothly when skimming across the timeline (Filmora-style hover preview)
@@ -401,7 +469,10 @@ export default function App() {
 
   useEffect(() => {
     audioEngineRef.current?.setMuted(isMuted);
-  }, [isMuted]);
+    if (isPlaying) {
+      syncVideoElements(playheadRef.current, true);
+    }
+  }, [isMuted, isPlaying, clips, trackStates, syncVideoElements]);
 
   const handleSeek = useCallback(
     (time: number) => {
@@ -419,9 +490,13 @@ export default function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (totalDuration <= 0.05) return;
-    if (!isPlaying && playhead >= totalDuration - 0.05) setPlayhead(0);
-    setIsPlaying((p) => !p);
-  }, [totalDuration, isPlaying, playhead]);
+    const willPlay = !isPlaying;
+    const startAt = willPlay && playhead >= totalDuration - 0.05 ? 0 : playhead;
+    if (willPlay && startAt === 0 && playhead !== 0) setPlayhead(0);
+    // Start native streaming video/audio synchronously inside user gesture so browsers allow unmuted sound
+    syncVideoElements(startAt, willPlay);
+    setIsPlaying(willPlay);
+  }, [totalDuration, isPlaying, playhead, syncVideoElements]);
 
   // Import media files into the library (user decides when to place them on the timeline)
   const handleImportFiles = async (files: FileList) => {
@@ -436,8 +511,11 @@ export default function App() {
         const first = imported[0];
         setSilenceTargetAssetId((prev) => prev ?? first.id);
         setAutoTargetAssetId((prev) => prev ?? first.id);
+        const streamed = imported.some((a) => a.streamingAudio);
         showToast(
-          `${imported.length} média${imported.length > 1 ? 's' : ''} ajouté${imported.length > 1 ? 's' : ''} à la bibliothèque — cliquez « + V1 » ou « + A1 » pour le placer`
+          streamed
+            ? `Importé en streaming audio direct (vidéo longue sans limite mémoire) — cliquez « + V1 » pour le placer`
+            : `${imported.length} média${imported.length > 1 ? 's' : ''} ajouté${imported.length > 1 ? 's' : ''} à la bibliothèque — cliquez « + V1 » ou « + A1 » pour le placer`
         );
       }
     } finally {
@@ -574,10 +652,23 @@ export default function App() {
   };
 
   const handleDeleteAsset = (assetId: string) => {
+    const vid = videoElementsRef.current.get(assetId);
+    if (vid) {
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.load();
+      videoElementsRef.current.delete(assetId);
+    }
+    const aud = audioElementsRef.current.get(assetId);
+    if (aud) {
+      aud.pause();
+      aud.removeAttribute('src');
+      aud.load();
+      audioElementsRef.current.delete(assetId);
+    }
+    imageElementsRef.current.delete(assetId);
     const target = assets.find((a) => a.id === assetId);
     if (target?.url) URL.revokeObjectURL(target.url);
-    videoElementsRef.current.delete(assetId);
-    imageElementsRef.current.delete(assetId);
     setAssets((prev) => prev.filter((a) => a.id !== assetId));
     commitTimeline(clips.filter((c) => c.assetId !== assetId));
   };
@@ -985,7 +1076,11 @@ export default function App() {
 
     const asset = assetMap.get(clip.assetId);
     if (!asset || asset.kind === 'image' || !asset.audioBuffer) {
-      showToast('Cette vidéo ne contient aucune piste audio à détacher.');
+      showToast(
+        asset?.streamingAudio
+          ? 'Cette vidéo longue est lue en streaming direct : le détachement audio nécessite un fichier de moins de 25 min / 250 Mo.'
+          : 'Cette vidéo ne contient aucune piste audio à détacher.'
+      );
       return;
     }
 
@@ -1383,6 +1478,7 @@ export default function App() {
   };
 
   const handleAutoTranscribe = async (params: {
+    mode?: 'dsp' | 'api';
     sourceMode: 'timeline' | string;
     languageHint?: string;
     style: CaptionStylePreset;
@@ -1396,40 +1492,67 @@ export default function App() {
     onProgress: (label: string, pct: number) => void;
     signal?: AbortSignal;
   }): Promise<{ srtText: string; count: number; empty: boolean }> => {
+    const mode = params.mode ?? 'dsp';
     let audioBuffer: AudioBuffer;
     let targetAssetId: string | undefined;
 
     if (params.sourceMode === 'timeline') {
-      const hasTimelineAudio = clips.some((c) => Boolean(assetMap.get(c.assetId)?.audioBuffer));
-      if (!hasTimelineAudio) {
-        throw new Error('Aucun média audio ou vidéo avec son n’est présent sur la timeline.');
+      const hasDecodedTimelineAudio = clips.some((c) =>
+        Boolean(assetMap.get(c.assetId)?.audioBuffer)
+      );
+      if (!hasDecodedTimelineAudio) {
+        const hasStreamed = clips.some((c) => Boolean(assetMap.get(c.assetId)?.streamingAudio));
+        throw new Error(
+          hasStreamed
+            ? 'Les vidéos très longues (> 25 min / 250 Mo) sont lues en streaming sans décodage complet en RAM. Utilisez l’onglet Dictée synchronisée ou importez un fichier .SRT.'
+            : 'Aucun média audio ou vidéo avec son n’est présent sur la timeline.'
+        );
       }
-      params.onProgress('Préparation de la piste audio…', 4);
+      params.onProgress('Préparation de la piste audio…', 8);
       audioBuffer = await renderTimelineAudioMix(clips, assetMap, trackStates, 16000);
     } else {
       const asset = assetMap.get(params.sourceMode);
       if (!asset?.audioBuffer) {
-        throw new Error('Le média sélectionné ne contient aucune piste audio décodable.');
+        throw new Error(
+          asset?.streamingAudio
+            ? 'Vidéo longue en streaming direct (> 25 min / 250 Mo) : impossible de charger toute la piste audio en mémoire pour l’analyser. Utilisez la Dictée synchronisée ou importez un .SRT.'
+            : 'Le média sélectionné ne contient aucune piste audio décodable.'
+        );
       }
       audioBuffer = asset.audioBuffer;
       targetAssetId = asset.id;
     }
 
-    let speechSegments: Array<{ start: number; end: number }> | undefined;
+    let speechSegments: Array<{ start: number; end: number }> = [];
     try {
+      params.onProgress('Analyse acoustique locale (DSP sans IA)…', 35);
       const cacheKey = targetAssetId ?? `__timeline_${Math.round(audioBuffer.duration * 10)}`;
       const feat = computeSpectralFeatures(cacheKey, audioBuffer, true);
-      speechSegments = detectSilencesFromFeatures(feat, silenceParams).keepSegments;
+      const effectiveParams: SilenceParams = {
+        ...silenceParams,
+        thresholdDb: silenceParams.adaptiveFloor
+          ? feat.suggestedThresholdDb
+          : silenceParams.thresholdDb,
+      };
+      speechSegments = detectSilencesFromFeatures(feat, effectiveParams).keepSegments;
     } catch {
-      speechSegments = undefined;
+      speechSegments = [];
     }
 
-    const result = await transcribeAudioBuffer(audioBuffer, {
-      languageHint: params.languageHint,
-      speechSegments,
-      onProgress: params.onProgress,
-      signal: params.signal,
-    });
+    const result =
+      mode === 'dsp'
+        ? (() => {
+            params.onProgress('Création des blocs horodatés…', 80);
+            const dspRes = generateDspSubtitleCues(speechSegments, audioBuffer.duration);
+            params.onProgress('Terminé', 100);
+            return dspRes;
+          })()
+        : await transcribeAudioBuffer(audioBuffer, {
+            languageHint: params.languageHint,
+            speechSegments,
+            onProgress: params.onProgress,
+            signal: params.signal,
+          });
 
     if (result.empty || result.cues.length === 0) {
       showToast('Aucune parole détectée dans cet extrait.');
@@ -1444,9 +1567,9 @@ export default function App() {
       fontSize: params.fontSize,
       yPos: params.yPos,
       outlineWidth: params.outlineWidth,
-      chunkMode: params.chunkMode,
+      chunkMode: mode === 'dsp' ? 'phrase' : params.chunkMode,
       alignToVoice: false,
-      uppercase: params.uppercase,
+      uppercase: mode === 'dsp' ? false : params.uppercase,
       replaceExisting: params.replaceExisting,
     });
 
@@ -1719,6 +1842,7 @@ export default function App() {
               onAddAnimatedCaptions={handleAddAnimatedCaptions}
               onAutoTranscribe={handleAutoTranscribe}
               hasTimelineAudio={clips.some((c) => Boolean(assetMap.get(c.assetId)?.audioBuffer))}
+              playheadTime={playhead}
               onImportTranscriptText={handleUpdateTranscript}
             />
 

@@ -35,7 +35,7 @@ import type {
   VideoEffects,
 } from '../types/editor';
 import { CAPTION_STYLE_LABELS, LUT_LABELS, TRANSITION_LABELS } from '../types/editor';
-import { formatBytes, formatShortTime, gainToDb } from '../utils/time';
+import { formatBytes, formatShortTime, formatSrtTime, gainToDb } from '../utils/time';
 
 interface MediaBinProps {
   activeTab: LeftTab;
@@ -88,6 +88,7 @@ interface MediaBinProps {
     replaceExisting?: boolean;
   }) => void;
   onAutoTranscribe: (params: {
+    mode?: 'dsp' | 'api';
     sourceMode: 'timeline' | string;
     languageHint?: string;
     style: CaptionStylePreset;
@@ -102,6 +103,7 @@ interface MediaBinProps {
     signal?: AbortSignal;
   }) => Promise<{ srtText: string; count: number; empty: boolean }>;
   hasTimelineAudio: boolean;
+  playheadTime: number;
   onImportTranscriptText: (assetId: string, rawText: string) => void;
 }
 
@@ -171,6 +173,7 @@ export function MediaBin({
   onAddAnimatedCaptions,
   onAutoTranscribe,
   hasTimelineAudio,
+  playheadTime,
   onImportTranscriptText,
 }: MediaBinProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -198,7 +201,8 @@ export function MediaBin({
   const [capAlignVoice, setCapAlignVoice] = useState(true);
   const [capUppercase, setCapUppercase] = useState(true);
   const [capReplaceExisting, setCapReplaceExisting] = useState(true);
-  const [capLang, setCapLang] = useState<string>('auto');
+  const [capLang, setCapLang] = useState<string>('français');
+  const [capMode, setCapMode] = useState<'dsp' | 'dictate' | 'api'>('dsp');
   const [autoSourceMode, setAutoSourceMode] = useState<string>('timeline');
   const [transcribing, setTranscribing] = useState(false);
   const [transcribeLabel, setTranscribeLabel] = useState('');
@@ -208,8 +212,15 @@ export function MediaBin({
   const [dictating, setDictating] = useState(false);
   const [transcriptDraft, setTranscriptDraft] = useState('');
   const [transcriptTargetId, setTranscriptTargetId] = useState<string>('');
+  const playheadTimeRef = useRef<number>(playheadTime);
+  const dictateCueStartRef = useRef<number>(0);
+  const dictateCueIndexRef = useRef<number>(1);
+  playheadTimeRef.current = playheadTime;
 
-  const audioCapableAssets = assets.filter((a) => a.kind !== 'image' && Boolean(a.audioBuffer));
+  const audioCapableAssets = assets.filter(
+    (a) => a.kind !== 'image' && (Boolean(a.audioBuffer) || Boolean(a.streamingAudio))
+  );
+  const decodedAudioAssets = assets.filter((a) => a.kind !== 'image' && Boolean(a.audioBuffer));
 
   const runAutoTranscribe = async () => {
     if (transcribing) {
@@ -224,11 +235,11 @@ export function MediaBin({
     const effectiveSource =
       autoSourceMode === 'timeline' && hasTimelineAudio
         ? 'timeline'
-        : audioCapableAssets.some((a) => a.id === autoSourceMode)
+        : decodedAudioAssets.some((a) => a.id === autoSourceMode)
           ? autoSourceMode
           : hasTimelineAudio
             ? 'timeline'
-            : audioCapableAssets[0]?.id;
+            : decodedAudioAssets[0]?.id ?? audioCapableAssets[0]?.id;
 
     if (!effectiveSource) {
       setTranscribeError('Importez d’abord une vidéo ou un audio contenant de la voix.');
@@ -239,11 +250,12 @@ export function MediaBin({
     transcribeAbortRef.current = controller;
     setTranscribeError(null);
     setTranscribing(true);
-    setTranscribeLabel('Démarrage…');
-    setTranscribePct(2);
+    setTranscribeLabel(capMode === 'dsp' ? 'Analyse acoustique locale…' : 'Démarrage…');
+    setTranscribePct(5);
 
     try {
       const res = await onAutoTranscribe({
+        mode: capMode === 'api' ? 'api' : 'dsp',
         sourceMode: effectiveSource,
         languageHint: capLang === 'auto' ? undefined : capLang,
         style: capStyle,
@@ -262,6 +274,7 @@ export function MediaBin({
       });
       if (res.srtText) {
         setTranscriptDraft(res.srtText);
+        setShowManualSrt(true);
       }
       if (res.empty) {
         setTranscribeError('Aucune parole intelligible n’a été détectée dans cette piste audio.');
@@ -296,33 +309,61 @@ export function MediaBin({
         .SpeechRecognition ??
       (window as unknown as { webkitSpeechRecognition?: new () => Record<string, unknown> })
         .webkitSpeechRecognition;
-    if (!SR) return;
+    if (!SR) {
+      setTranscribeError('La dictée vocale n’est pas supportée par ce navigateur. Utilisez Chrome/Edge ou le mode DSP local.');
+      return;
+    }
     try {
+      setTranscribeError(null);
+      setShowManualSrt(true);
+      dictateCueStartRef.current = Math.max(0, playheadTimeRef.current);
+      const existingBlocks = transcriptDraft.match(/-->/g)?.length ?? 0;
+      dictateCueIndexRef.current = existingBlocks + 1;
+
       const rec = new SR() as {
         lang: string;
         continuous: boolean;
         interimResults: boolean;
         onresult: ((ev: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-        onerror: (() => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
         onend: (() => void) | null;
         start: () => void;
         stop: () => void;
       };
-      rec.lang = 'fr-FR';
+      rec.lang =
+        capLang === 'english' ? 'en-US' : capLang === 'español' ? 'es-ES' : 'fr-FR';
       rec.continuous = true;
       rec.interimResults = false;
       rec.onresult = (ev) => {
-        let added = '';
+        const newBlocks: string[] = [];
         for (let i = ev.resultIndex; i < ev.results.length; i++) {
           if (ev.results[i].isFinal) {
-            added += `${ev.results[i][0].transcript} `;
+            const phrase = ev.results[i][0].transcript.trim();
+            if (!phrase) continue;
+            const words = phrase.split(/\s+/).filter(Boolean).length;
+            const estDur = Math.max(0.9, words * 0.38);
+            const start = Math.max(0, dictateCueStartRef.current);
+            const currentPh = playheadTimeRef.current;
+            const end = currentPh > start + 0.5 ? currentPh : start + estDur;
+            const idx = dictateCueIndexRef.current++;
+            newBlocks.push(
+              `${idx}\n${formatSrtTime(start)} --> ${formatSrtTime(end)}\n${phrase}`
+            );
+            dictateCueStartRef.current = end;
           }
         }
-        if (added.trim()) {
-          setTranscriptDraft((prev) => `${prev ? `${prev.trim()} ` : ''}${added.trim()}`);
+        if (newBlocks.length > 0) {
+          setTranscriptDraft((prev) =>
+            `${prev.trim() ? `${prev.trim()}\n\n` : ''}${newBlocks.join('\n\n')}`
+          );
         }
       };
-      rec.onerror = () => setDictating(false);
+      rec.onerror = (ev) => {
+        if (ev?.error && ev.error !== 'no-speech' && ev.error !== 'aborted') {
+          setTranscribeError(`Dictée micro interrompue (${ev.error}).`);
+        }
+        setDictating(false);
+      };
       rec.onend = () => setDictating(false);
       recognitionRef.current = rec;
       rec.start();
@@ -520,6 +561,17 @@ export function MediaBin({
                         )}
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{formatBytes(asset.sizeBytes)}</span>
+                        {asset.streamingAudio && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              title={asset.audioNote ?? 'Audio lu en streaming direct'}
+                              className="text-[#54c4b6]"
+                            >
+                              Stream
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1206,12 +1258,12 @@ export function MediaBin({
                   />
                 </div>
 
-                {/* PRIMARY: One-click automatic speech detection */}
+                {/* PRIMARY: Subtitle generation modes (DSP local sans IA, Dictée navigateur, API optionnel) */}
                 <div className="pt-2 border-t border-[#232833] space-y-2.5">
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="text-[11.5px] font-semibold text-[#eef0f4] flex items-center gap-1.5">
                       <AudioLines className="w-3.5 h-3.5 text-[#5ce1ff]" />
-                      Détection automatique
+                      Sous-titres depuis l’audio
                     </span>
                     <label className="flex items-center gap-1 text-[10px] text-[#9aa4b6] cursor-pointer">
                       <input
@@ -1224,46 +1276,88 @@ export function MediaBin({
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-[1fr_92px] gap-1.5">
-                    <select
-                      value={
-                        autoSourceMode === 'timeline' && hasTimelineAudio
-                          ? 'timeline'
-                          : audioCapableAssets.some((a) => a.id === autoSourceMode)
-                            ? autoSourceMode
-                            : hasTimelineAudio
-                              ? 'timeline'
-                              : audioCapableAssets[0]?.id || ''
-                      }
-                      onChange={(e) => setAutoSourceMode(e.target.value)}
-                      disabled={!hasTimelineAudio && audioCapableAssets.length === 0}
-                      className="rounded-md bg-[#181c24] border border-[#2c3342] px-2 py-1.5 text-[11px] text-[#e4e7ee] truncate"
-                    >
-                      {hasTimelineAudio && (
-                        <option value="timeline">Timeline complète</option>
-                      )}
-                      {audioCapableAssets.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                      {!hasTimelineAudio && audioCapableAssets.length === 0 && (
-                        <option value="">Aucune vidéo avec son</option>
-                      )}
-                    </select>
+                  {/* Mode selector: DSP (zero AI) / Dictation (no key) / API (optional) */}
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#0e1116] border border-[#242a36]">
+                    {(
+                      [
+                        { id: 'dsp', label: 'DSP local' },
+                        { id: 'dictate', label: 'Dictée' },
+                        { id: 'api', label: 'API' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setCapMode(m.id);
+                          setTranscribeError(null);
+                        }}
+                        className={`py-1 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
+                          capMode === m.id
+                            ? 'bg-[#232936] text-[#eef0f4]'
+                            : 'text-[#848ea2] hover:text-[#dce0e8]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
 
+                  {capMode !== 'dictate' && (
+                    <div className="grid grid-cols-[1fr_92px] gap-1.5">
+                      <select
+                        value={
+                          autoSourceMode === 'timeline' && hasTimelineAudio
+                            ? 'timeline'
+                            : audioCapableAssets.some((a) => a.id === autoSourceMode)
+                              ? autoSourceMode
+                              : hasTimelineAudio
+                                ? 'timeline'
+                                : decodedAudioAssets[0]?.id ?? audioCapableAssets[0]?.id ?? ''
+                        }
+                        onChange={(e) => setAutoSourceMode(e.target.value)}
+                        disabled={!hasTimelineAudio && audioCapableAssets.length === 0}
+                        className="rounded-md bg-[#181c24] border border-[#2c3342] px-2 py-1.5 text-[11px] text-[#e4e7ee] truncate"
+                      >
+                        {hasTimelineAudio && (
+                          <option value="timeline">Timeline complète</option>
+                        )}
+                        {audioCapableAssets.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}{a.streamingAudio ? ' (Stream)' : ''}
+                          </option>
+                        ))}
+                        {!hasTimelineAudio && audioCapableAssets.length === 0 && (
+                          <option value="">Aucune vidéo avec son</option>
+                        )}
+                      </select>
+
+                      <select
+                        value={capLang}
+                        onChange={(e) => setCapLang(e.target.value)}
+                        aria-label="Langue détectée"
+                        className="rounded-md bg-[#181c24] border border-[#2c3342] px-1.5 py-1.5 text-[11px] text-[#e4e7ee]"
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="français">Français</option>
+                        <option value="english">English</option>
+                        <option value="español">Español</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {capMode === 'dictate' && (
                     <select
                       value={capLang}
                       onChange={(e) => setCapLang(e.target.value)}
-                      aria-label="Langue détectée"
-                      className="rounded-md bg-[#181c24] border border-[#2c3342] px-1.5 py-1.5 text-[11px] text-[#e4e7ee]"
+                      aria-label="Langue de dictée"
+                      className="w-full rounded-md bg-[#181c24] border border-[#2c3342] px-2 py-1.5 text-[11px] text-[#e4e7ee]"
                     >
-                      <option value="auto">Auto</option>
-                      <option value="français">Français</option>
-                      <option value="english">English</option>
-                      <option value="español">Español</option>
+                      <option value="français">Français (fr-FR)</option>
+                      <option value="english">English (en-US)</option>
+                      <option value="español">Español (es-ES)</option>
                     </select>
-                  </div>
+                  )}
 
                   <label className="flex items-center justify-between text-[10.5px] text-[#8e98aa] cursor-pointer">
                     <span>Remplacer les anciens sous-titres</span>
@@ -1275,28 +1369,76 @@ export function MediaBin({
                     />
                   </label>
 
-                  <button
-                    type="button"
-                    disabled={!transcribing && !hasTimelineAudio && audioCapableAssets.length === 0}
-                    onClick={runAutoTranscribe}
-                    className={`w-full py-2.5 px-3 rounded-md text-[12px] font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-40 ${
-                      transcribing
-                        ? 'bg-[#2a2f3c] hover:bg-[#363d4e] border border-[#444c61] text-[#eef0f4]'
-                        : 'bg-[#e5a030] hover:bg-[#f0b144] text-[#111317]'
-                    }`}
-                  >
-                    {transcribing ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#5ce1ff]" />
-                        <span>Annuler ({transcribePct}%)</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>Générer automatiquement</span>
-                      </>
-                    )}
-                  </button>
+                  {capMode === 'dictate' ? (
+                    <button
+                      type="button"
+                      onClick={toggleDictation}
+                      className={`w-full py-2.5 px-3 rounded-md text-[12px] font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                        dictating
+                          ? 'bg-[#3b1c20] hover:bg-[#4a2228] border border-[#e06c6c] text-[#f49b9b]'
+                          : 'bg-[#e5a030] hover:bg-[#f0b144] text-[#111317]'
+                      }`}
+                    >
+                      {dictating ? (
+                        <>
+                          <MicOff className="w-3.5 h-3.5" />
+                          <span>Arrêter la dictée</span>
+                        </>
+                      ) : (
+                        <>
+                          <Mic className="w-3.5 h-3.5" />
+                          <span>Démarrer la dictée horodatée</span>
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!transcribing && !hasTimelineAudio && audioCapableAssets.length === 0}
+                      onClick={runAutoTranscribe}
+                      className={`w-full py-2.5 px-3 rounded-md text-[12px] font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-40 ${
+                        transcribing
+                          ? 'bg-[#2a2f3c] hover:bg-[#363d4e] border border-[#444c61] text-[#eef0f4]'
+                          : 'bg-[#e5a030] hover:bg-[#f0b144] text-[#111317]'
+                      }`}
+                    >
+                      {transcribing ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#5ce1ff]" />
+                          <span>Annuler ({transcribePct}%)</span>
+                        </>
+                      ) : (
+                        <>
+                          {capMode === 'dsp' ? (
+                            <Activity className="w-3.5 h-3.5" />
+                          ) : (
+                            <Sparkles className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {capMode === 'dsp'
+                              ? 'Découper les paroles (DSP sans IA)'
+                              : 'Transcrire via API'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {capMode === 'dsp' && !transcribing && (
+                    <p className="text-[10px] text-[#7f899d] leading-snug">
+                      Sans IA ni clé API : détecte les segments de voix localement et génère des blocs horodatés .SRT à compléter ou à aligner avec un texte.
+                    </p>
+                  )}
+                  {capMode === 'dictate' && (
+                    <p className="text-[10px] text-[#7f899d] leading-snug">
+                      Sans clé API : utilise la dictée micro du navigateur et horodate chaque phrase sur la position de la tête de lecture.
+                    </p>
+                  )}
+                  {capMode === 'api' && !transcribing && (
+                    <p className="text-[10px] text-[#7f899d] leading-snug">
+                      Optionnel : nécessite <span className="font-mono text-[#cfd5e0]">GEMINI_API_KEY</span> dans Settings &gt; Secrets.
+                    </p>
+                  )}
 
                   {transcribing && (
                     <div className="space-y-1">
@@ -1316,9 +1458,9 @@ export function MediaBin({
                     </div>
                   )}
 
-                  {!hasTimelineAudio && audioCapableAssets.length === 0 && (
+                  {!hasTimelineAudio && audioCapableAssets.length === 0 && capMode !== 'dictate' && (
                     <p className="text-[10.5px] text-[#7f899d] leading-snug">
-                      Importez une vidéo ou un audio dans <strong>Médias</strong> pour détecter automatiquement les paroles.
+                      Importez une vidéo ou un audio dans <strong>Médias</strong> pour générer des sous-titres.
                     </p>
                   )}
                 </div>
